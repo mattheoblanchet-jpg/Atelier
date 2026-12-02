@@ -7,7 +7,10 @@ import { Timeline } from './ui/Timeline';
 import { ExportDialog } from './ui/ExportDialog';
 import { AssistantPanel } from './ui/AssistantPanel';
 import { redo, undo, useEditor } from './state/store';
-import { addMarker, copyClips, deleteClips, duplicateClips, freezeFrame, pasteClips, splitAt } from './state/actions';
+import { addMarker, copyClips, deleteClips, duplicateClips, freezeFrame, groupClips, pasteClips, splitAt, ungroupClips } from './state/actions';
+import { actionFor } from './state/shortcuts';
+import { ShortcutsDialog } from './ui/ShortcutsDialog';
+import { Tour } from './ui/Tour';
 import { player } from './engine/player';
 import { projectDuration } from './engine/timeline';
 import { boot, filesFromDrop, importFiles, needsPermission, reconnectMedia } from './persist/session';
@@ -28,53 +31,40 @@ function isTyping(e: KeyboardEvent) {
 function useShortcuts() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (isTyping(e)) return;
+      if (isTyping(e) || useEditor.getState().shortcutsOpen) return;
+      const action = actionFor(e);
+      if (!action) return;
       const s = useEditor.getState();
-      const mod = e.metaKey || e.ctrlKey;
-      const key = e.key.toLowerCase();
       const fps = s.project.fps;
-      if (key === ' ') {
-        e.preventDefault();
-        player.toggle();
-      } else if (mod && key === 'z') {
-        e.preventDefault();
-        if (e.shiftKey) redo();
-        else undo();
-      } else if (mod && key === 'y') {
-        e.preventDefault();
-        redo();
-      } else if (mod && key === 'c') copyClips(s.selection);
-      else if (mod && key === 'v') pasteClips();
-      else if (mod && key === 'd') {
-        e.preventDefault();
-        duplicateClips(s.selection);
-      } else if (mod && key === 'e') {
-        e.preventDefault();
-        useEditor.setState({ exportOpen: true });
-      } else if (mod && key === 'a') {
-        e.preventDefault();
-        useEditor.setState({ selection: s.project.clips.map((c) => c.id) });
-      } else if (mod && key === 'b') {
-        e.preventDefault();
-        splitAt(s.time, s.selection);
-      } else if (key === 's' && !mod) splitAt(s.time, s.selection);
-      else if (key === 'delete' || key === 'backspace') {
-        e.preventDefault();
-        deleteClips(s.selection, e.shiftKey);
-      } else if (key === 'arrowleft') {
-        e.preventDefault();
-        player.seek(s.time - (e.shiftKey ? 1 : 1 / fps));
-      } else if (key === 'arrowright') {
-        e.preventDefault();
-        player.seek(s.time + (e.shiftKey ? 1 : 1 / fps));
-      } else if (key === 'home') player.seek(0);
-      else if (key === 'end') player.seek(projectDuration(s.project));
-      else if (key === 'm' && !mod) addMarker(s.time);
-      else if (key === 'f' && !mod) freezeFrame(s.time);
-      else if (key === 'n' && !mod) useEditor.setState({ snapping: !s.snapping });
-      else if ((key === '+' || key === '=') && !mod) useEditor.setState({ zoom: Math.min(800, s.zoom * 1.25) });
-      else if (key === '-' && !mod) useEditor.setState({ zoom: Math.max(2, s.zoom / 1.25) });
-      else if (key === 'escape') useEditor.setState({ selection: [] });
+      e.preventDefault();
+      switch (action) {
+        case 'play': player.toggle(); break;
+        case 'split': splitAt(s.time, s.selection); break;
+        case 'delete': deleteClips(s.selection); break;
+        case 'rippleDelete': deleteClips(s.selection, true); break;
+        case 'undo': undo(); break;
+        case 'redo': redo(); break;
+        case 'copy': copyClips(s.selection); break;
+        case 'paste': pasteClips(); break;
+        case 'duplicate': duplicateClips(s.selection); break;
+        case 'selectAll': useEditor.setState({ selection: s.project.clips.map((c) => c.id) }); break;
+        case 'deselect': useEditor.setState({ selection: [], trackPick: null }); break;
+        case 'frameBack': player.seek(s.time - 1 / fps); break;
+        case 'frameFwd': player.seek(s.time + 1 / fps); break;
+        case 'secBack': player.seek(s.time - 1); break;
+        case 'secFwd': player.seek(s.time + 1); break;
+        case 'home': player.seek(0); break;
+        case 'end': player.seek(projectDuration(s.project)); break;
+        case 'marker': addMarker(s.time); break;
+        case 'snapping': useEditor.setState({ snapping: !s.snapping }); break;
+        case 'freeze': freezeFrame(s.time); break;
+        case 'zoomIn': useEditor.setState({ zoom: Math.min(800, s.zoom * 1.25) }); break;
+        case 'zoomOut': useEditor.setState({ zoom: Math.max(2, s.zoom / 1.25) }); break;
+        case 'group': groupClips(s.selection); break;
+        case 'ungroup': ungroupClips(s.selection); break;
+        case 'export': useEditor.setState({ exportOpen: true }); break;
+        case 'assistant': useEditor.setState({ assistantOpen: !s.assistantOpen }); break;
+      }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -84,7 +74,9 @@ function useShortcuts() {
 export function App() {
   const exportOpen = useEditor((s) => s.exportOpen);
   const assistantOpen = useEditor((s) => s.assistantOpen);
+  const shortcutsOpen = useEditor((s) => s.shortcutsOpen);
   const toast = useEditor((s) => s.toast);
+  const job = useEditor((s) => s.job);
   const [ready, setReady] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [tlHeight, setTlHeight] = useState(() => Math.round(window.innerHeight * 0.36));
@@ -93,7 +85,14 @@ export function App() {
   useShortcuts();
 
   useEffect(() => {
-    boot().then(() => setReady(true));
+    boot().then(() => {
+      setReady(true);
+      try {
+        if (!localStorage.getItem('atelier.tour.done')) useEditor.setState({ tourStep: 0 });
+      } catch {
+        /* rien */
+      }
+    });
     const warn = (e: BeforeUnloadEvent) => {
       if (useEditor.getState().exportOpen) e.preventDefault();
     };
@@ -160,7 +159,16 @@ export function App() {
         </div>
       )}
       {exportOpen && <ExportDialog />}
+      {shortcutsOpen && <ShortcutsDialog />}
+      <Tour />
       {toast && <div className={`toast ${toast.kind}`}>{toast.text}</div>}
+      {job && (
+        <div className="job">
+          <span>{job.label}…</span>
+          <div className="progress"><div className="progress-bar" style={{ width: `${Math.round(job.p * 100)}%` }} /></div>
+          <strong>{Math.round(job.p * 100)} %</strong>
+        </div>
+      )}
     </div>
   );
 }

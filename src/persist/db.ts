@@ -126,3 +126,13 @@ export async function getKv<T>(key: string) {
 export async function setKv(key: string, v: unknown) {
   return put('kv', key, v);
 }
+
+/** Fichier rangé sous une clé libre (ex. proxys). */
+export async function saveFileKey(key: string, file: File) {
+  await put('files', key, { file, name: file.name });
+}
+
+export async function loadFileKey(key: string): Promise<File | null> {
+  const rec = await get<FileRecord>('files', key);
+  return rec?.file ?? null;
+}

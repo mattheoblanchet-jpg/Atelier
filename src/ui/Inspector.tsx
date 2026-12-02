@@ -1,17 +1,20 @@
 // Panneau de réglages du clip sélectionné (ou du projet si rien n'est sélectionné).
 
-import { useState } from 'react';
-import { ArrowDown, ArrowUp, Bold, Eye, EyeOff, FlipHorizontal, FlipVertical, Italic, Pipette, Plus, Trash2, Upload } from 'lucide-react';
-import type { AnimProp, AnimType, Clip, ColorParams, EffectParams, Mask, MaskType, Project, TextStyle } from '../types';
+import { useMemo, useRef, useState } from 'react';
+import { ArrowDown, ArrowUp, Bold, Eye, EyeOff, FlipHorizontal, FlipVertical, Italic, Pipette, Plus, RotateCcw, Trash2, Upload } from 'lucide-react';
+import { curveLut } from '../engine/compositor';
+import { autoReframe, removeStabilization, stabilizeClip } from '../ai/motion';
+import { endMerge, runJob } from '../state/store';
+import type { AnimProp, AnimType, Clip, ColorParams, Mask, MaskType, Project, TextStyle, Wheel } from '../types';
 import { update, useEditor } from '../state/store';
 import {
-  addEffect, applyFilter, clearKeyframes, detachAudio, findSilences, freezeFrame, markBeats, moveEffect, removeEffect, removeSilences,
+  addEffect, applyFilter, duckMusic, matchColor, normalizeClips, setReverse, setSpeedCurve, SPEED_CURVES, clearKeyframes, detachAudio, findSilences, freezeFrame, markBeats, moveEffect, removeEffect, removeSilences,
   setAnimProp, setDuration, setSpeed, setTransition, toggleKeyframe, updateClips,
 } from '../state/actions';
 import { EFFECTS, EFFECTS_BY_ID, EFFECT_CATEGORIES } from '../engine/effects';
 import { getTransitionSync, loadTransitions, prettyName } from '../engine/gltransitions';
 import { FontPicker } from './FontPicker';
-import { clipEnd, getProp, keyframeAt } from '../engine/timeline';
+import { clipEnd, fmtTime, getProp, keyframeAt } from '../engine/timeline';
 import { ColorInput, Row, Section, Segmented, Select, Slider, Toggle } from './controls';
 import { ANIM_GROUPS, FILTERS, LOOPS, TRANSITIONS } from './presets';
 import { RATIOS } from '../state/defaults';
@@ -78,7 +81,7 @@ function ClipInspector({ clips, project }: { clips: Clip[]; project: Project }) 
 function AnimSlider(props: {
   clip: Clip;
   ids: string[];
-  prop: AnimProp;
+  prop: AnimProp | string;
   label: string;
   min: number;
   max: number;
@@ -170,6 +173,7 @@ function TransformPanel({ clip: c, ids, project }: { clip: Clip; ids: string[]; 
           <Slider label="Rogner en bas" value={c.crop.bottom} min={0} max={0.45} defaultValue={0} format={pct} onChange={(v, k) => upd((x) => void (x.crop.bottom = v), k)} />
         </Section>
       )}
+      {(c.type === 'video' || c.type === 'image') && <AiVisionSection clip={c} ids={ids} project={project} />}
       {c.type !== 'text' && <MaskSection clip={c} ids={ids} />}
       <Section title="Fusion">
         <Row label="Mode">
@@ -191,6 +195,7 @@ function TransformPanel({ clip: c, ids, project }: { clip: Clip; ids: string[]; 
         {isMedia ? (
           <>
             <Slider label="Vitesse" value={c.speed} min={0.1} max={8} step={0.05} defaultValue={1} format={(v) => `×${v.toFixed(2)}`} onChange={(v, k) => setSpeed(ids, v, k)} />
+            <SpeedCurveSection clip={c} ids={ids} />
             {c.type === 'video' && (
               <button className="btn ghost full" onClick={() => freezeFrame(useEditor.getState().time)}>
                 Arrêt sur image au curseur (2 s)
@@ -221,7 +226,7 @@ function ColorPanel({ clip: c, ids, project }: { clip: Clip; ids: string[]; proj
   const col = c.color;
   const luts = project.assets.filter((a) => a.kind === 'lut');
   const S = (k: keyof ColorParams, label: string, min: number, max: number, step = 0.01) => (
-    <Slider label={label} value={col[k] as number} min={min} max={max} step={step} defaultValue={0} onChange={(v, key) => setColor({ [k]: v }, key)} />
+    <AnimSlider clip={c} ids={ids} prop={`color.${k}`} label={label} min={min} max={max} step={step} def={0} />
   );
   return (
     <>
@@ -254,6 +259,9 @@ function ColorPanel({ clip: c, ids, project }: { clip: Clip; ids: string[]; proj
         <Row label="Hautes lumières"><ColorInput value={col.splitHighlight} onChange={(v) => setColor({ splitHighlight: v }, 'split-h')} /></Row>
         {S('splitAmount', 'Intensité', 0, 1)}
       </Section>
+      <WheelsSection clip={c} ids={ids} />
+      <CurvesSection clip={c} ids={ids} />
+      <MatchSection clip={c} ids={ids} project={project} />
       <Section title="LUT (étalonnage pro)" defaultOpen={!!col.lutId}>
         <Row label="LUT">
           <Select
@@ -279,17 +287,16 @@ function ColorPanel({ clip: c, ids, project }: { clip: Clip; ids: string[]; proj
 }
 
 function EffectsPanel({ clip: c, ids }: { clip: Clip; ids: string[] }) {
-  const setFx = (patch: Partial<EffectParams>, key?: string) => updateClips(ids, (x) => void Object.assign(x.effects, patch), key);
   const setChroma = (patch: Partial<Clip['chroma']>, key?: string) => updateClips(ids, (x) => void Object.assign(x.chroma, patch), key);
   const hasDropper = 'EyeDropper' in window;
   return (
     <>
       <EffectStack clip={c} ids={ids} />
       <Section title="Réglages de base">
-        <Slider label="Flou" value={c.effects.blur} min={0} max={1} defaultValue={0} format={pct} onChange={(v, k) => setFx({ blur: v }, k)} />
-        <Slider label="Netteté" value={c.effects.sharpen} min={0} max={1} defaultValue={0} format={pct} onChange={(v, k) => setFx({ sharpen: v }, k)} />
-        <Slider label="Vignette" value={c.effects.vignette} min={0} max={1} defaultValue={0} format={pct} onChange={(v, k) => setFx({ vignette: v }, k)} />
-        <Slider label="Grain de film" value={c.effects.grain} min={0} max={1} defaultValue={0} format={pct} onChange={(v, k) => setFx({ grain: v }, k)} />
+        <AnimSlider clip={c} ids={ids} prop="effects.blur" label="Flou" min={0} max={1} def={0} format={pct} />
+        <AnimSlider clip={c} ids={ids} prop="effects.sharpen" label="Netteté" min={0} max={1} def={0} format={pct} />
+        <AnimSlider clip={c} ids={ids} prop="effects.vignette" label="Vignette" min={0} max={1} def={0} format={pct} />
+        <AnimSlider clip={c} ids={ids} prop="effects.grain" label="Grain de film" min={0} max={1} def={0} format={pct} />
       </Section>
       {c.type !== 'adjust' && (
         <Section title="Incrustation (fond vert)" right={<Toggle checked={c.chroma.enabled} onChange={(v) => setChroma({ enabled: v })} />}>
@@ -323,8 +330,11 @@ function EffectsPanel({ clip: c, ids }: { clip: Clip; ids: string[] }) {
 
 function AnimPanel({ clip: c, ids }: { clip: Clip; ids: string[] }) {
   const upd = (fn: (x: Clip) => void, key?: string) => updateClips(ids, fn, key);
-  const props = (Object.keys(c.keyframes) as AnimProp[]).filter((k) => c.keyframes[k]?.length);
-  const names: Record<AnimProp, string> = { x: 'Position X', y: 'Position Y', scale: 'Échelle', rotation: 'Rotation', opacity: 'Opacité', volume: 'Volume' };
+  const props = Object.keys(c.keyframes).filter((k) => c.keyframes[k]?.length);
+  const base: Record<string, string> = { x: 'Position X', y: 'Position Y', scale: 'Échelle', rotation: 'Rotation', opacity: 'Opacité', volume: 'Volume' };
+  const names = new Proxy(base, {
+    get: (o, k: string) => o[k] ?? (k.startsWith('fx.') ? `Effet ${EFFECTS_BY_ID.get(c.fx.find((e) => e.id === k.split('.')[1])?.type ?? '')?.name ?? ''} · ${k.split('.')[2]}` : k.replace('color.', 'Couleur · ').replace('mask.', 'Masque · ').replace('effects.', 'Effet · ')),
+  });
   return (
     <>
       <TransitionSection clip={c} ids={ids} />
@@ -378,7 +388,7 @@ function AudioPanel({ clip: c, ids }: { clip: Clip; ids: string[] }) {
   return (
     <>
       <Section title="Son">
-        <AnimSlider clip={c} ids={ids} prop="volume" label="Volume" min={0} max={2} def={1} format={(v) => (v <= 0.0001 ? '-∞ dB' : `${(20 * Math.log10(v)).toFixed(1)} dB`)} />
+        <AnimSlider clip={c} ids={ids} prop="volume" label="Volume" min={0} max={4} def={1} format={(v) => (v <= 0.0001 ? '-∞ dB' : `${(20 * Math.log10(v)).toFixed(1)} dB`)} />
         <Row label="Muet"><Toggle checked={c.muted} onChange={(v) => upd((x) => void (x.muted = v))} /></Row>
         <Slider label="Fondu d'entrée" value={c.fadeIn} min={0} max={Math.min(10, c.duration)} step={0.05} defaultValue={0} format={(v) => `${v.toFixed(2)} s`} onChange={(v, k) => upd((x) => void (x.fadeIn = v), k)} />
         <Slider label="Fondu de sortie" value={c.fadeOut} min={0} max={Math.min(10, c.duration)} step={0.05} defaultValue={0} format={(v) => `${v.toFixed(2)} s`} onChange={(v, k) => upd((x) => void (x.fadeOut = v), k)} />
@@ -387,6 +397,14 @@ function AudioPanel({ clip: c, ids }: { clip: Clip; ids: string[] }) {
             Détacher le son sur une piste audio
           </button>
         )}
+      </Section>
+      <AudioFxSection clip={c} ids={ids} />
+      <Section title="Niveaux automatiques">
+        <button className="btn ghost full" onClick={() => normalizeClips(ids)}>Harmoniser le volume (norme YouTube)</button>
+        <button className="btn ghost full" onClick={() => duckMusic(ids)} title="Sélectionne ta musique puis clique : elle baisse quand tu parles">
+          Baisser cette musique quand je parle
+        </button>
+        <p className="hint">Pour la baisse automatique, sélectionne le clip de <strong>musique</strong> : l'outil écoute les autres clips et crée les images clés de volume.</p>
       </Section>
       <SilenceSection clip={c} />
       <Section title="Vitesse">
@@ -494,7 +512,17 @@ function ProjectSettings({ project: p }: { project: Project }) {
           <Row label="Couleur de fond"><ColorInput value={p.background} onChange={(v) => update((d) => void (d.background = v), 'bg')} /></Row>
           <p className="hint">{p.width} × {p.height} px · {p.fps} i/s</p>
         </Section>
-        <Section title="Raccourcis clavier">
+        <Section title={`Repères (${p.markers.length})`} defaultOpen={p.markers.length > 0}>
+          {p.markers.length === 0 && <p className="hint">Ajoute des repères avec M : ils servent de chapitres YouTube et d'aide au montage.</p>}
+          {[...p.markers].sort((a, b) => a.t - b.t).map((m) => (
+            <div key={m.id} className="marker-row">
+              <button className="chip" onClick={() => useEditor.setState({ time: m.t })}>{fmtTime(m.t)}</button>
+              <input className="text-input" value={m.label} onChange={(e) => update((d) => { const x = d.markers.find((k) => k.id === m.id); if (x) x.label = e.target.value; }, 'marker-' + m.id)} onBlur={endMerge} />
+              <button className="icon-btn tiny danger" onClick={() => update((d) => void (d.markers = d.markers.filter((k) => k.id !== m.id)))}><Trash2 size={12} /></button>
+            </div>
+          ))}
+        </Section>
+        <Section title="Raccourcis clavier" defaultOpen={false}>
           <ul className="shortcuts">
             <li><kbd>Espace</kbd> Lecture / pause</li>
             <li><kbd>S</kbd> Couper au curseur</li>
@@ -610,12 +638,12 @@ function MaskSection({ clip: c, ids }: { clip: Clip; ids: string[] }) {
       <Row label="Forme"><Select value={m.type} options={MASKS} onChange={(v) => set({ type: v })} /></Row>
       {m.type !== 'none' && (
         <>
-          <Slider label="Position X" value={m.x} min={-0.5} max={0.5} defaultValue={0} onChange={(v, k) => set({ x: v }, k)} />
-          <Slider label="Position Y" value={m.y} min={-0.5} max={0.5} defaultValue={0} onChange={(v, k) => set({ y: v }, k)} />
-          {m.type !== 'linear' && <Slider label="Largeur" value={m.w} min={0.01} max={1.5} defaultValue={0.6} format={pct} onChange={(v, k) => set({ w: v }, k)} />}
-          {m.type !== 'linear' && <Slider label="Hauteur" value={m.h} min={0.01} max={1.5} defaultValue={0.6} format={pct} onChange={(v, k) => set({ h: v }, k)} />}
-          <Slider label="Rotation" value={m.rotation} min={-180} max={180} step={1} defaultValue={0} format={(v) => `${Math.round(v)}°`} onChange={(v, k) => set({ rotation: v }, k)} />
-          <Slider label="Adoucissement" value={m.feather} min={0} max={1} defaultValue={0.05} onChange={(v, k) => set({ feather: v }, k)} />
+          <AnimSlider clip={c} ids={ids} prop="mask.x" label="Position X" min={-0.5} max={0.5} def={0} />
+          <AnimSlider clip={c} ids={ids} prop="mask.y" label="Position Y" min={-0.5} max={0.5} def={0} />
+          {m.type !== 'linear' && <AnimSlider clip={c} ids={ids} prop="mask.w" label="Largeur" min={0.01} max={1.5} def={0.6} format={pct} />}
+          {m.type !== 'linear' && <AnimSlider clip={c} ids={ids} prop="mask.h" label="Hauteur" min={0.01} max={1.5} def={0.6} format={pct} />}
+          <AnimSlider clip={c} ids={ids} prop="mask.rotation" label="Rotation" min={-180} max={180} step={1} def={0} format={(v) => `${Math.round(v)}°`} />
+          <AnimSlider clip={c} ids={ids} prop="mask.feather" label="Adoucissement" min={0} max={1} def={0.05} />
           {m.type === 'rect' && <Slider label="Arrondi" value={m.roundness} min={0} max={1} defaultValue={0} onChange={(v, k) => set({ roundness: v }, k)} />}
           <Row label="Inverser"><Toggle checked={m.invert} onChange={(v) => set({ invert: v })} /></Row>
         </>
@@ -648,8 +676,7 @@ function EffectStack({ clip: c, ids }: { clip: Clip; ids: string[] }) {
               </span>
             </div>
             {e.enabled && def.params.map((p) => (
-              <Slider key={p.k} label={p.label} value={e.params[p.k] ?? p.def} min={p.min} max={p.max} step={p.step ?? 0.01} defaultValue={p.def}
-                onChange={(v, k) => updateClips([c.id], (x) => { const f = x.fx.find((y) => y.id === e.id); if (f) f.params[p.k] = v; }, k)} />
+              <AnimSlider key={p.k} clip={c} ids={[c.id]} prop={`fx.${e.id}.${p.k}`} label={p.label} min={p.min} max={p.max} step={p.step ?? 0.01} def={p.def} />
             ))}
           </div>
         );
@@ -684,6 +711,260 @@ function SilenceSection({ clip: c }: { clip: Clip }) {
         Supprimer les silences ({n} trouvé{n > 1 ? 's' : ''})
       </button>
       <p className="hint">Idéal pour les vlogs face caméra : enlève les blancs et rapproche les phrases.</p>
+    </Section>
+  );
+}
+
+// ---------- Traitement du son ----------
+
+function AudioFxSection({ clip: c, ids }: { clip: Clip; ids: string[] }) {
+  const fx = c.audioFx;
+  const set = (patch: Partial<Clip['audioFx']>, key?: string) => updateClips(ids, (x) => void Object.assign(x.audioFx, patch), key);
+  const db = (v: number) => `${v > 0 ? '+' : ''}${v.toFixed(1)} dB`;
+  return (
+    <Section title="Traitement du son">
+      <Row label="Voix claire"><Toggle checked={fx.voice} onChange={(v) => set({ voice: v })} /></Row>
+      <Slider label="Réduction de bruit" value={fx.denoise} min={0} max={1} defaultValue={0} format={pct} onChange={(v, k) => set({ denoise: v }, k)} />
+      <Slider label="Graves" value={fx.eqLow} min={-12} max={12} step={0.5} defaultValue={0} format={db} onChange={(v, k) => set({ eqLow: v }, k)} />
+      <Slider label="Médiums" value={fx.eqMid} min={-12} max={12} step={0.5} defaultValue={0} format={db} onChange={(v, k) => set({ eqMid: v }, k)} />
+      <Slider label="Aigus" value={fx.eqHigh} min={-12} max={12} step={0.5} defaultValue={0} format={db} onChange={(v, k) => set({ eqHigh: v }, k)} />
+      <Slider label="Compression" value={fx.compressor} min={0} max={1} defaultValue={0} format={pct} onChange={(v, k) => set({ compressor: v }, k)} />
+      <Slider label="Hauteur de la voix" value={fx.pitch} min={-12} max={12} step={1} defaultValue={0} format={(v) => `${v > 0 ? '+' : ''}${v} demi-tons`} onChange={(v, k) => set({ pitch: v }, k)} />
+      <div className="chips">
+        {[{ n: 'Normale', p: 0 }, { n: 'Grave', p: -5 }, { n: 'Monstre', p: -10 }, { n: 'Aiguë', p: 5 }, { n: 'Écureuil', p: 10 }].map((v) => (
+          <button key={v.n} className={`chip ${fx.pitch === v.p ? 'active' : ''}`} onClick={() => set({ pitch: v.p })}>{v.n}</button>
+        ))}
+      </div>
+      <Slider label="Écho" value={fx.echo} min={0} max={1} defaultValue={0} format={pct} onChange={(v, k) => set({ echo: v }, k)} />
+      <Slider label="Réverbération" value={fx.reverb} min={0} max={1} defaultValue={0} format={pct} onChange={(v, k) => set({ reverb: v }, k)} />
+    </Section>
+  );
+}
+
+// ---------- Courbes de vitesse ----------
+
+function SpeedCurveSection({ clip: c, ids }: { clip: Clip; ids: string[] }) {
+  const pts = c.speedCurve;
+  return (
+    <>
+      <Row label="Courbe">
+        <Select
+          value={c.speedCurveName ?? (pts ? 'custom' : 'none')}
+          options={[{ value: 'none', label: 'Aucune (vitesse constante)' }, ...SPEED_CURVES.map((s) => ({ value: s.id, label: s.name })), ...(pts && !c.speedCurveName ? [{ value: 'custom', label: 'Personnalisée' }] : [])]}
+          onChange={(v) => {
+            const cv = SPEED_CURVES.find((s) => s.id === v);
+            setSpeedCurve(ids, cv ? cv.points : null, cv ? cv.id : null);
+          }}
+        />
+      </Row>
+      {pts && <CurveEditor points={pts} onChange={(np) => setSpeedCurve(ids, np, null)} />}
+      <Row label="Lecture à l'envers"><Toggle checked={c.reverse} onChange={(v) => setReverse(ids, v)} /></Row>
+    </>
+  );
+}
+
+/** Petit éditeur de courbe de vitesse : glisse les points verticalement. */
+function CurveEditor({ points, onChange }: { points: { x: number; v: number }[]; onChange: (p: { x: number; v: number }[]) => void }) {
+  const W = 260;
+  const H = 90;
+  const maxV = 5;
+  const toY = (v: number) => H - (Math.log(v / 0.1) / Math.log(maxV / 0.1)) * H;
+  const fromY = (y: number) => 0.1 * Math.pow(maxV / 0.1, (H - y) / H);
+  const [drag, setDrag] = useState<number | null>(null);
+  const local = useRef(points);
+  local.current = points;
+  return (
+    <svg
+      className="curve-editor"
+      viewBox={`0 0 ${W} ${H}`}
+      onPointerMove={(e) => {
+        if (drag === null) return;
+        const r = (e.currentTarget as SVGSVGElement).getBoundingClientRect();
+        const y = ((e.clientY - r.top) / r.height) * H;
+        const np = local.current.map((q, i) => (i === drag ? { ...q, v: Math.round(fromY(Math.min(H, Math.max(0, y))) * 100) / 100 } : q));
+        onChange(np);
+      }}
+      onPointerUp={() => setDrag(null)}
+      onPointerLeave={() => setDrag(null)}
+    >
+      <line x1={0} x2={W} y1={toY(1)} y2={toY(1)} className="curve-ref" />
+      <polyline points={points.map((q) => `${q.x * W},${toY(q.v)}`).join(' ')} className="curve-line" />
+      {points.map((q, i) => (
+        <circle key={i} cx={q.x * W} cy={toY(q.v)} r={6} className="curve-pt" onPointerDown={(e) => { (e.target as Element).setPointerCapture(e.pointerId); setDrag(i); }}>
+          <title>{`×${q.v.toFixed(2)}`}</title>
+        </circle>
+      ))}
+    </svg>
+  );
+}
+
+// ---------- Roues chromatiques ----------
+
+function WheelPad({ label, value, onChange }: { label: string; value: Wheel; onChange: (w: Wheel, key: string) => void }) {
+  const [key] = useState(() => 'wheel-' + Math.random());
+  const ref = useRef<HTMLDivElement>(null);
+  const move = (e: React.PointerEvent) => {
+    const r = ref.current!.getBoundingClientRect();
+    let x = ((e.clientX - r.left) / r.width) * 2 - 1;
+    let y = -(((e.clientY - r.top) / r.height) * 2 - 1);
+    const d = Math.hypot(x, y);
+    if (d > 1) {
+      x /= d;
+      y /= d;
+    }
+    onChange({ ...value, x: Math.round(x * 100) / 100, y: Math.round(y * 100) / 100 }, key);
+  };
+  return (
+    <div className="wheel">
+      <div
+        ref={ref}
+        className="wheel-pad"
+        onPointerDown={(e) => { (e.target as Element).setPointerCapture(e.pointerId); move(e); }}
+        onPointerMove={(e) => e.buttons && move(e)}
+        onPointerUp={endMerge}
+        onDoubleClick={() => onChange({ x: 0, y: 0, l: value.l }, key + 'r')}
+        title="Glisse vers une couleur · double-clic pour recentrer"
+      >
+        <span className="wheel-dot" style={{ left: `${50 + value.x * 50}%`, top: `${50 - value.y * 50}%` }} />
+      </div>
+      <span className="ctl-label">{label}</span>
+      <input type="range" min={-1} max={1} step={0.01} value={value.l}
+        style={{ '--pct': `${(value.l + 1) * 50}%` } as React.CSSProperties}
+        onChange={(e) => onChange({ ...value, l: parseFloat(e.target.value) }, key + 'l')} onPointerUp={endMerge}
+        onDoubleClick={() => onChange({ ...value, l: 0 }, key + 'l0')} title="Luminosité" />
+    </div>
+  );
+}
+
+function WheelsSection({ clip: c, ids }: { clip: Clip; ids: string[] }) {
+  const w = c.color.wheels;
+  const set = (k: 'lift' | 'gamma' | 'gain', v: Wheel, key: string) => updateClips(ids, (x) => { x.color.wheels[k] = v; x.filterName = null; }, key);
+  const used = [w.lift, w.gamma, w.gain].some((x) => x.x || x.y || x.l);
+  return (
+    <Section title="Roues chromatiques" defaultOpen={used}
+      right={used ? <button className="icon-btn tiny" title="Réinitialiser" onClick={() => updateClips(ids, (x) => void (x.color.wheels = { lift: { x: 0, y: 0, l: 0 }, gamma: { x: 0, y: 0, l: 0 }, gain: { x: 0, y: 0, l: 0 } }))}><RotateCcw size={11} /></button> : null}>
+      <div className="wheels">
+        <WheelPad label="Ombres" value={w.lift} onChange={(v, k) => set('lift', v, k)} />
+        <WheelPad label="Tons moyens" value={w.gamma} onChange={(v, k) => set('gamma', v, k)} />
+        <WheelPad label="Hautes lumières" value={w.gain} onChange={(v, k) => set('gain', v, k)} />
+      </div>
+      <p className="hint">Astuce ciné : ombres vers le bleu-vert, hautes lumières vers l'orange.</p>
+    </Section>
+  );
+}
+
+// ---------- Courbes ----------
+
+function CurvesSection({ clip: c, ids }: { clip: Clip; ids: string[] }) {
+  const [ch, setCh] = useState<'master' | 'r' | 'g' | 'b'>('master');
+  const pts = c.color.curves[ch];
+  const [drag, setDrag] = useState<number | null>(null);
+  const [key] = useState(() => 'curve-' + Math.random());
+  const svg = useRef<SVGSVGElement>(null);
+  const S = 200;
+  const lut = useMemo(() => curveLut(pts), [pts]);
+  const set = (np: [number, number][], k = key) => updateClips(ids, (x) => { x.color.curves[ch] = np; x.filterName = null; }, k);
+  const at = (e: React.PointerEvent): [number, number] => {
+    const r = svg.current!.getBoundingClientRect();
+    return [Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)), Math.min(1, Math.max(0, 1 - (e.clientY - r.top) / r.height))];
+  };
+  const colors = { master: '#ffffff', r: '#ff5b5b', g: '#4ade80', b: '#60a5fa' };
+  const changed = Object.values(c.color.curves).some((p) => p.length !== 2 || p[0][1] !== 0 || p[1][1] !== 1);
+  return (
+    <Section title="Courbes" defaultOpen={changed}
+      right={changed ? <button className="icon-btn tiny" title="Réinitialiser" onClick={() => updateClips(ids, (x) => void (x.color.curves = { master: [[0, 0], [1, 1]], r: [[0, 0], [1, 1]], g: [[0, 0], [1, 1]], b: [[0, 0], [1, 1]] }))}><RotateCcw size={11} /></button> : null}>
+      <Segmented value={ch} options={[{ value: 'master', label: 'Lum.' }, { value: 'r', label: 'R' }, { value: 'g', label: 'V' }, { value: 'b', label: 'B' }]} onChange={setCh} />
+      <svg
+        ref={svg}
+        className="curves"
+        viewBox={`0 0 ${S} ${S}`}
+        onPointerDown={(e) => {
+          if (e.target !== svg.current && (e.target as Element).tagName !== 'path') return;
+          const [x, y] = at(e);
+          const np = [...pts, [x, y] as [number, number]].sort((a, b) => a[0] - b[0]);
+          set(np);
+          setDrag(np.findIndex((q) => q[0] === x));
+          svg.current!.setPointerCapture(e.pointerId);
+        }}
+        onPointerMove={(e) => {
+          if (drag === null) return;
+          const [x, y] = at(e);
+          const np = pts.map((q, i) => (i === drag ? ([i === 0 ? 0 : i === pts.length - 1 ? 1 : x, y] as [number, number]) : q));
+          set(np);
+        }}
+        onPointerUp={() => { setDrag(null); endMerge(); }}
+      >
+        <path d={`M0 ${S / 2} H${S} M${S / 2} 0 V${S} M0 ${S} L${S} 0`} className="curves-grid" />
+        <path d={'M' + Array.from(lut, (v, i) => `${(i / 255) * S} ${S - (v / 255) * S}`).join(' L')} className="curves-line" style={{ stroke: colors[ch] }} />
+        {pts.map((q, i) => (
+          <circle key={i} cx={q[0] * S} cy={S - q[1] * S} r={5} className="curves-pt"
+            onPointerDown={(e) => { e.stopPropagation(); svg.current!.setPointerCapture(e.pointerId); setDrag(i); }}
+            onDoubleClick={() => i > 0 && i < pts.length - 1 && set(pts.filter((_, k) => k !== i), key + 'd')} />
+        ))}
+      </svg>
+      <p className="hint">Clique sur la courbe pour ajouter un point, glisse pour l'ajuster, double-clic pour le retirer. Une courbe en « S » donne du contraste.</p>
+    </Section>
+  );
+}
+
+// ---------- Harmonisation des couleurs entre plans ----------
+
+function MatchSection({ clip: c, ids, project }: { clip: Clip; ids: string[]; project: Project }) {
+  const refs = project.clips.filter((x) => x.id !== c.id && (x.type === 'video' || x.type === 'image'));
+  const [ref, setRef] = useState(refs[0]?.id ?? '');
+  const [busy, setBusy] = useState(false);
+  if (c.type !== 'video' && c.type !== 'image') return null;
+  return (
+    <Section title="Harmoniser avec un autre plan" defaultOpen={!!c.color.match}>
+      <Row label="Plan de référence">
+        <Select value={ref} options={refs.map((x) => ({ value: x.id, label: `${x.name} (${fmtTime(x.start)})` }))} onChange={setRef} />
+      </Row>
+      <button className="btn ghost full" disabled={!ref || busy} onClick={async () => { setBusy(true); try { await matchColor(ids, ref); } finally { setBusy(false); } }}>
+        {busy ? 'Analyse…' : 'Copier les couleurs de ce plan'}
+      </button>
+      {c.color.match && <button className="btn ghost full" onClick={() => updateClips(ids, (x) => void (x.color.match = null))}>Retirer l'harmonisation</button>}
+      <p className="hint">Pratique quand deux caméras (ou deux moments de la journée) n'ont pas les mêmes couleurs.</p>
+    </Section>
+  );
+}
+
+// ---------- Outils IA d'image ----------
+
+function AiVisionSection({ clip: c, ids, project }: { clip: Clip; ids: string[]; project: Project }) {
+  const seg = c.segment;
+  const setSeg = (patch: Partial<Clip['segment']>, key?: string) => updateClips(ids, (x) => void (x.segment = { ...x.segment, ...patch }), key);
+  const followers = project.clips.filter((x) => x.id !== c.id && x.type !== 'audio' && x.type !== 'adjust' && x.start < c.start + c.duration && x.start + x.duration > c.start);
+  const [follower, setFollower] = useState(followers[0]?.id ?? '');
+  const [strength, setStrength] = useState(1);
+  return (
+    <Section title="Outils IA" defaultOpen={seg.enabled || !!c.motion}>
+      <Row label="Détourer la personne (sans fond vert)"><Toggle checked={seg.enabled} onChange={(v) => setSeg({ enabled: v })} /></Row>
+      {seg.enabled && (
+        <>
+          <Slider label="Seuil" value={seg.threshold} min={0.1} max={0.9} defaultValue={0.5} onChange={(v, k) => setSeg({ threshold: v }, k)} />
+          <Slider label="Douceur des bords" value={seg.feather} min={0.01} max={0.5} defaultValue={0.15} onChange={(v, k) => setSeg({ feather: v }, k)} />
+          <p className="hint">Mets un autre fond (image, vidéo, couleur) sur la piste du dessous.</p>
+        </>
+      )}
+      {c.type === 'video' && (
+        <>
+          <Slider label="Force de stabilisation" value={strength} min={0.2} max={3} step={0.1} onChange={(v) => setStrength(v)} />
+          <button className="btn ghost full" onClick={() => runJob('Stabilisation', (pr) => stabilizeClip(c.id, strength, pr))}>
+            {c.motion ? 'Restabiliser' : 'Stabiliser la vidéo'}
+          </button>
+          {c.motion && <button className="btn ghost full" onClick={() => removeStabilization(c.id)}>Retirer la stabilisation</button>}
+          <button className="btn ghost full" onClick={() => runJob('Recadrage automatique', (pr) => autoReframe(c.id, pr))}>
+            Recadrer automatiquement sur le visage
+          </button>
+          <Row label="Faire suivre">
+            <Select value={follower} options={followers.length ? followers.map((x) => ({ value: x.id, label: x.name })) : [{ value: '', label: 'Aucun texte / sticker au-dessus' }]} onChange={setFollower} />
+          </Row>
+          <button className="btn ghost full" disabled={!follower} onClick={() => useEditor.setState({ trackPick: { clipId: c.id, followerId: follower } })}>
+            Choisir l'objet à suivre dans l'aperçu
+          </button>
+          <p className="hint">Suivi : place le curseur au début du mouvement, clique sur le bouton puis sur l'objet dans l'aperçu. Le texte ou sticker choisi le suivra.</p>
+        </>
+      )}
     </Section>
   );
 }

@@ -70,6 +70,18 @@ export interface ColorParams {
   splitAmount: number; // 0..1
   lutId: string | null;
   lutAmount: number; // 0..1
+  /** Roues chromatiques : ombres (lift), tons moyens (gamma), hautes lumières (gain). x/y = couleur, l = luminosité. */
+  wheels: { lift: Wheel; gamma: Wheel; gain: Wheel };
+  /** Courbes : points (x, y) entre 0 et 1, pour la luminosité et chaque canal. */
+  curves: { master: [number, number][]; r: [number, number][]; g: [number, number][]; b: [number, number][] };
+  /** Correspondance avec un autre plan (gain et décalage par canal). */
+  match: { gain: [number, number, number]; offset: [number, number, number] } | null;
+}
+
+export interface Wheel {
+  x: number;
+  y: number;
+  l: number;
 }
 
 export interface EffectParams {
@@ -234,6 +246,30 @@ export interface TextStyle {
   bgRadius: number;
 }
 
+/** Traitement du son d'un clip. */
+export interface AudioFx {
+  /** Égaliseur 3 bandes, en dB (-12..12). */
+  eqLow: number;
+  eqMid: number;
+  eqHigh: number;
+  /** Réduction de bruit 0..1 (filtres + porte de bruit). */
+  denoise: number;
+  /** Préréglage « voix claire » (coupe les graves, présence, compression douce). */
+  voice: boolean;
+  /** Compression 0..1. */
+  compressor: number;
+  /** Hauteur en demi-tons (-12..12) : voix grave / aiguë. */
+  pitch: number;
+  echo: number;
+  reverb: number;
+}
+
+/** Courbe de vitesse : points (position 0..1 dans le clip, vitesse). */
+export interface SpeedPoint {
+  x: number;
+  v: number;
+}
+
 export interface Clip {
   id: string;
   trackId: string;
@@ -266,10 +302,27 @@ export interface Clip {
   anim: ClipAnim;
   /** Transition depuis le clip précédent (collé) sur la même piste. */
   transition: Transition | null;
-  keyframes: Partial<Record<AnimProp, Keyframe[]>>;
+  /** Images clés : position/échelle… (x, y, scale…) et tout réglage numérique (« color.exposure », « mask.x », « fx.<id>.<param> »). */
+  keyframes: Partial<Record<string, Keyframe[]>>;
   text: TextStyle | null;
   /** Arrêt sur image : la vidéo reste figée sur son point d'entrée. */
   hold: boolean;
+  audioFx: AudioFx;
+  /** Courbe de vitesse (rampes). Si présente, remplace la vitesse constante. */
+  speedCurve: SpeedPoint[] | null;
+  speedCurveName: string | null;
+  /** Lecture à l'envers. */
+  reverse: boolean;
+  /** Clips liés (ex. vidéo et son détaché) : ils bougent ensemble. */
+  linkId: string | null;
+  /** Groupe : sélectionner un clip sélectionne tout le groupe. */
+  groupId: string | null;
+  /** Détourage IA (sans fond vert). */
+  segment: { enabled: boolean; threshold: number; feather: number };
+  /** Rôle particulier (ex. sous-titre généré automatiquement). */
+  role?: 'caption';
+  /** Correction de mouvement (stabilisation) : décalages par image. */
+  motion: { fps: number; dx: number[]; dy: number[]; zoom: number } | null;
 }
 
 export interface Marker {
@@ -290,6 +343,8 @@ export interface Project {
   clips: Clip[];
   assets: Asset[];
   markers: Marker[];
+  /** Mode magnétique : la piste principale se referme automatiquement. */
+  magnetic?: boolean;
   createdAt: number;
   updatedAt: number;
 }

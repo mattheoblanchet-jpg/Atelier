@@ -1,7 +1,15 @@
 // Panneau de gauche : médias, audio (dont voix off), textes, effets, transitions.
 
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { AudioLines, Clapperboard, Film, Image as ImageIcon, Layers, Mic, Palette, Plus, Search, Smile, Sparkles, Square, Trash2, Type, Upload, X } from 'lucide-react';
+import { AudioLines, Captions, LayoutTemplate, Clapperboard, Film, Image as ImageIcon, Layers, Mic, Music, Palette, Plus, Search, Smile, Sparkles, Square, Trash2, Type, Upload, X } from 'lucide-react';
+import { SubtitlesDialog } from './SubtitlesDialog';
+import { TEMPLATES } from '../state/templates';
+import { SFX, renderSfx } from '../media/sfx';
+import { MUSIC_STYLES, generateMusic } from '../media/music';
+import { encodeWav } from '../export/exporter';
+import { Slider, Toggle } from './controls';
+import { createProxy, setProxiesEnabled, useProxies } from '../media/proxy';
+import { runJob } from '../state/store';
 import type { Asset, TransitionType } from '../types';
 import { useEditor, type LeftTab } from '../state/store';
 import { addAdjustmentClip, addAssetClip, addEffect, addTextClip, applyFilter, setTransition } from '../state/actions';
@@ -23,6 +31,7 @@ const TABS: { id: LeftTab; label: string; icon: React.ReactNode }[] = [
   { id: 'effects', label: 'Effets', icon: <Sparkles size={18} /> },
   { id: 'filters', label: 'Filtres', icon: <Palette size={18} /> },
   { id: 'transitions', label: 'Transitions', icon: <Clapperboard size={18} /> },
+  { id: 'templates', label: 'Modèles', icon: <LayoutTemplate size={18} /> },
 ];
 
 export function LeftPanel() {
@@ -45,6 +54,7 @@ export function LeftPanel() {
         {tab === 'effects' && <EffectsTab />}
         {tab === 'filters' && <FiltersTab />}
         {tab === 'transitions' && <TransitionsTab />}
+        {tab === 'templates' && <TemplatesTab />}
       </div>
     </div>
   );
@@ -52,6 +62,7 @@ export function LeftPanel() {
 
 function AssetCard({ a }: { a: Asset }) {
   const thumb = useMedia((s) => s.thumbs[a.id]);
+  const hasProxy = useProxies((s) => !!s.ready[a.id]);
   const status = useMedia((s) => s.status[a.id]);
   const used = useEditor((s) => s.project.clips.some((c) => c.assetId === a.id));
   return (
@@ -69,6 +80,12 @@ function AssetCard({ a }: { a: Asset }) {
         {thumb ? <img src={thumb} alt="" draggable={false} /> : a.kind === 'audio' ? <AudioLines size={28} /> : a.kind === 'image' ? <ImageIcon size={28} /> : <Film size={28} />}
         {a.duration > 0 && <span className="asset-dur">{fmtTime(a.duration)}</span>}
         {used && <span className="asset-used" title="Utilisé dans la timeline" />}
+        {hasProxy && <span className="asset-proxy" title="Proxy créé : aperçu fluide">P</span>}
+        {a.kind === 'video' && !hasProxy && (
+          <button className="asset-mkproxy" title="Créer un proxy (aperçu plus fluide pour les vidéos lourdes)" onClick={() => runJob(`Proxy de « ${a.name} »`, (pr) => createProxy(a.id, pr))}>
+            P
+          </button>
+        )}
         {status === 'loading' && <span className="asset-status">…</span>}
         {status === 'unsupported' && <span className="asset-status warn" title="Format non lisible par ce navigateur">!</span>}
         {(status === 'missing' || status === 'needs-permission') && <span className="asset-status warn" title="Fichier introuvable">?</span>}
@@ -99,6 +116,7 @@ function MediaTab() {
       <button className="btn primary full" onClick={async () => importFiles(await pickFiles('media'))}>
         <Upload size={16} /> Importer
       </button>
+      <ProxyBar />
       <div className="seg-small">
         {(['all', 'video', 'image'] as const).map((f) => (
           <button key={f} className={filter === f ? 'active' : ''} onClick={() => setFilter(f)}>
@@ -123,6 +141,27 @@ function MediaTab() {
   );
 }
 
+function ProxyBar() {
+  const enabled = useProxies((s) => s.enabled);
+  const ready = useProxies((s) => s.ready);
+  const assets = useEditor((s) => s.project.assets);
+  const videos = assets.filter((a) => a.kind === 'video');
+  const todo = videos.filter((a) => !ready[a.id]);
+  if (!videos.length) return null;
+  return (
+    <div className="proxy-bar">
+      <Toggle checked={enabled} onChange={setProxiesEnabled} label="Aperçu fluide (proxys)" />
+      {todo.length > 0 && (
+        <button className="btn ghost" onClick={() => runJob('Création des proxys', async (pr) => {
+          for (let i = 0; i < todo.length; i++) await createProxy(todo[i].id, (f) => pr((i + f) / todo.length));
+        })}>
+          Créer ({todo.length})
+        </button>
+      )}
+    </div>
+  );
+}
+
 function AudioTab() {
   const all = useEditor((s) => s.project.assets);
   const assets = all.filter((a) => a.kind === 'audio');
@@ -132,6 +171,9 @@ function AudioTab() {
         <Upload size={16} /> Importer de la musique / des sons
       </button>
       <VoiceRecorder />
+      <MusicGenerator />
+      <SfxLibrary />
+      <h4 className="pane-title">Mes sons</h4>
       {assets.length === 0 ? (
         <div className="empty">
           <AudioLines size={30} />
@@ -183,6 +225,81 @@ function AudioRow({ a }: { a: Asset }) {
       </button>
       <button className="icon-btn danger" title="Retirer" onClick={() => removeAsset(a.id)}>
         <Trash2 size={13} />
+      </button>
+    </div>
+  );
+}
+
+// ---------- Bruitages et musique générée ----------
+
+async function importBuffer(buf: AudioBuffer, name: string, at?: number) {
+  const file = new File([encodeWav(buf)], `${name}.wav`, { type: 'audio/wav' });
+  const [asset] = await importFiles([{ file }]);
+  if (asset) addAssetClip(asset.id, { start: at ?? useEditor.getState().time });
+  return asset;
+}
+
+function SfxLibrary() {
+  const [busy, setBusy] = useState<string | null>(null);
+  const preview = async (id: string) => {
+    const def = SFX.find((x) => x.id === id)!;
+    const buf = await renderSfx(def);
+    const ctx = new AudioContext();
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    src.connect(ctx.destination);
+    src.start();
+    src.onended = () => ctx.close();
+  };
+  const cats = [...new Set(SFX.map((x) => x.cat))];
+  return (
+    <div>
+      <h4 className="pane-title">Bruitages ({SFX.length})</h4>
+      {cats.map((cat) => (
+        <div key={cat} className="sfx-cat">
+          <span className="sfx-cat-name">{cat}</span>
+          <div className="sfx-grid">
+            {SFX.filter((x) => x.cat === cat).map((x) => (
+              <div key={x.id} className="sfx">
+                <button className="icon-btn tiny" title="Écouter" onClick={() => preview(x.id)}><span className="play-tri">▶</span></button>
+                <span>{x.name}</span>
+                <button className="icon-btn tiny" title="Ajouter au curseur" disabled={busy === x.id} onClick={async () => {
+                  setBusy(x.id);
+                  await importBuffer(await renderSfx(x), x.name);
+                  setBusy(null);
+                }}><Plus size={13} /></button>
+              </div>
+            ))}
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function MusicGenerator() {
+  const [style, setStyle] = useState(MUSIC_STYLES[0].id);
+  const [dur, setDur] = useState(60);
+  const [busy, setBusy] = useState(false);
+  const st = MUSIC_STYLES.find((m) => m.id === style)!;
+  return (
+    <div className="music-gen">
+      <h4 className="pane-title"><Music size={14} /> Générer une musique libre de droits</h4>
+      <select className="select full-w" value={style} onChange={(e) => setStyle(e.target.value)}>
+        {MUSIC_STYLES.map((m) => <option key={m.id} value={m.id}>{m.name} · {m.bpm} BPM</option>)}
+      </select>
+      <p className="hint">{st.mood}</p>
+      <Slider label="Durée" value={dur} min={10} max={300} step={5} format={(v) => fmtTime(v)} onChange={(v) => setDur(v)} />
+      <button className="btn ghost full" disabled={busy} onClick={async () => {
+        setBusy(true);
+        try {
+          const buf = await generateMusic(style, dur, Math.floor(Math.random() * 1e9), Math.floor(Math.random() * 7));
+          await importBuffer(buf, `Musique ${st.name} ${st.bpm} BPM`, 0);
+        } finally {
+          setBusy(false);
+        }
+      }}>
+        {busy ? 'Composition en cours…' : 'Composer et ajouter (chaque clic = nouveau morceau)'}
       </button>
     </div>
   );
@@ -321,6 +438,7 @@ function PreviewCard(props: { kind: 'gl' | 'fx'; name: string; label: string; at
 function TextTab() {
   const [cat, setCat] = useState('Tout');
   const [q, setQ] = useState('');
+  const [subs, setSubs] = useState(false);
   useEffect(() => {
     loadFontCatalog().then(() => TEXT_PRESETS.forEach((p) => p.style.fontFamily && loadPreview(p.style.fontFamily))).catch(() => undefined);
   }, []);
@@ -330,6 +448,10 @@ function TextTab() {
       <button className="btn primary full" onClick={() => addTextClip()}>
         <Type size={16} /> Ajouter un texte
       </button>
+      <button className="btn ai full" onClick={() => setSubs(true)}>
+        <Captions size={16} /> Sous-titres automatiques
+      </button>
+      {subs && <SubtitlesDialog onClose={() => setSubs(false)} />}
       <SearchBox value={q} onChange={setQ} placeholder="Rechercher un style…" />
       <CatChips cats={TEXT_CATEGORIES} value={cat} onChange={setCat} />
       <div className="text-grid">
@@ -503,6 +625,26 @@ function TransitionsTab() {
       </div>
       {filtered.length > 240 && <p className="hint">{filtered.length - 240} autres : affine ta recherche ou choisis une catégorie.</p>}
       <p className="hint">Transitions de la collection libre gl-transitions (licence MIT).</p>
+    </div>
+  );
+}
+
+// ---------- Modèles ----------
+
+function TemplatesTab() {
+  const [busy, setBusy] = useState<string | null>(null);
+  return (
+    <div className="tab-pane">
+      <p className="hint">Un clic applique un montage complet sur ta timeline. Tout s'annule d'un seul Ctrl/Cmd+Z.</p>
+      {TEMPLATES.map((t) => (
+        <button key={t.id} className="template" disabled={!!busy} onClick={async () => { setBusy(t.id); try { await t.run(); } finally { setBusy(null); } }}>
+          <span className="template-emoji">{t.emoji}</span>
+          <span className="template-meta">
+            <strong>{t.name}{busy === t.id ? ' — en cours…' : ''}</strong>
+            <span>{t.description}</span>
+          </span>
+        </button>
+      ))}
     </div>
   );
 }

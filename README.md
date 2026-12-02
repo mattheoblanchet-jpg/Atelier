@@ -4,42 +4,49 @@ Un logiciel de montage vidéo personnel qui tourne dans le navigateur (Chrome, E
 sur Mac comme sur PC. **Tes vidéos ne quittent jamais ton ordinateur** : tout se passe en local,
 rien n'est envoyé sur internet.
 
-## Ce qu'il sait faire (version 0.2)
+## Ce qu'il sait faire (version 0.3)
 
 **Montage**
-- Timeline multipiste (vidéo et audio), glisser-déposer, rogner, couper (`S`), aimantation, repères (`M`)
-- Annuler / rétablir illimités, copier / coller / dupliquer, suppression sans trou
-- Vitesse de ×0,1 à ×8, **arrêt sur image** (`F`), détacher le son
-- **Suppression automatique des silences** et **repérage des temps forts** de la musique
-- Plusieurs projets, sauvegarde automatique
+- Timeline multipiste : glisser-déposer, rogner, couper (`S`), aimantation, repères (chapitres YouTube)
+- **Piste principale magnétique** (les trous se referment), **clips liés** (vidéo + son détaché), **groupes** (`Ctrl/Cmd+G`)
+- **Glisser le contenu** d'un clip sans le déplacer (`Alt` + glisser), **sélection au cadre**
+- Vitesse ×0,1 à ×16, **rampes de vitesse** (Héros, Montage, Bullet time…) avec éditeur de courbe, **lecture à l'envers**
+- Arrêt sur image (`F`), suppression automatique des silences, repérage des temps forts
+- **Modèles** en un clic : intro YouTube, outro « abonne-toi », montage voyage, vlog face caméra, format TikTok, look cinéma, souvenir VHS
 
-**Image**
-- Position, échelle, rotation, opacité, miroir, recadrage, **images clés** (◆) sur tout
-- **Masques** : rectangle arrondi, cercle, linéaire, bande, étoile, cœur (adoucis, inversables)
-- Fond flou, modes de fusion, déplacement et zoom directement dans l'aperçu
+**Image et couleur**
+- Images clés sur **tous** les réglages (position, couleur, masque, paramètres d'effets…)
+- Masques (rectangle, cercle, étoile, cœur…), fond flou, modes de fusion
+- 106 filtres, étalonnage complet, **roues chromatiques** (ombres / tons moyens / hautes lumières), **courbes** par canal, LUT .cube
+- **Harmonisation des couleurs** entre deux plans
+- **Scopes** : forme d'onde, histogramme, vecteurscope
 
-**Bibliothèques**
-- **445 transitions** professionnelles (zoom, glitch, cube 3D, papier, liquide…) + 14 classiques, avec aperçu animé
-- **78 effets vidéo** empilables : flous, distorsions, glitch, VHS, vieux film, néon, lueur, fuites de lumière,
-  particules (neige, pluie, cœurs, confettis, paillettes), tremblement, Ken Burns, cadres…
-- **106 filtres** en 12 catégories (Ciné, Film, Vintage, Portrait, Nuit, Noir & blanc…), étalonnage complet, **LUT .cube**
-- **Plus de 1 900 polices** (catalogue Google Fonts complet) + polices installées sur l'ordinateur + import .ttf/.otf
-- **40 styles de texte**, animations lettre par lettre, machine à écrire, mot par mot
-- 33 animations d'entrée/sortie + 13 animations en boucle (pulsation, flottement, néon, vague de lettres…)
-- ~200 stickers, fond vert avec pipette, calques d'ajustement, voix off
+**IA d'image (sur ton ordinateur, rien n'est envoyé)**
+- **Détourage d'une personne sans fond vert**
+- **Recadrage automatique sur le visage** (idéal pour passer en vertical)
+- **Stabilisation** des vidéos qui tremblent
+- **Suivi de mouvement** : un texte ou un sticker suit un objet
 
-**Export**
-- Vidéo jusqu'en **8K**, de 24 à **120 images/s**, codecs H.264, H.265 (HEVC), AV1, VP9, débit jusqu'à 200 Mb/s
-- Export du **son seul (WAV)** et d'une **image (PNG)**, export d'une partie seulement (sélection, entre repères)
-- Formats 16:9, 9:16 (TikTok / Reels / Shorts), 1:1, 4:5, 21:9, 4:3
+**Son**
+- **Sous-titres automatiques** (reconnaissance vocale Whisper dans le navigateur), 6 styles, export **.srt**
+- Traitement de la voix : **voix claire**, **réduction de bruit**, égaliseur, compression, **voix grave / aiguë**, écho, réverbération
+- **Baisse automatique de la musique quand tu parles**, **volume harmonisé** (norme YouTube)
+- Vitesse modifiée **sans voix de Mickey** à l'export
+- **25 bruitages** générés (whoosh, impact, pop, ding, riser…) et **générateur de musique** libre de droits (7 styles)
+- Vumètre, voix off au micro
 
-**Assistant IA (Claude)**
-- Bouton « Assistant IA » : tu décris ce que tu veux, il fait le montage (coupes, textes, filtres, effets,
-  transitions, images clés, silences, rythme, format…) et vérifie le résultat en regardant l'image.
-- Toutes ses modifications s'annulent en un clic.
-- Il retient tes préférences (« mes sous-titres sont toujours en jaune ») et les applique ensuite.
-- Il faut une clé API Anthropic (console.anthropic.com), facturée à l'usage, séparée de l'abonnement claude.ai.
-  La clé reste dans ton navigateur.
+**Bibliothèques** : 445 transitions, 78 effets, 1 900+ polices, 40 styles de texte, animations lettre par lettre, ~200 stickers
+
+**Export et partage**
+- Jusqu'en **8K**, 24 à 120 images/s, H.264 / H.265 / AV1 / VP9, débit réglable, **préréglages** (YouTube, TikTok, Instagram, WhatsApp…)
+- Son seul (WAV), image (PNG), une partie seulement, **chapitres YouTube** à copier
+- **Envoi direct sur YouTube** (voir plus bas)
+- **Fichiers projet `.atelier`** (avec ou sans médias) pour sauvegarder, changer d'ordinateur ou partager
+
+**Confort**
+- **Proxys** : copies légères des vidéos lourdes pour un aperçu fluide (l'export utilise les originaux)
+- **Visite guidée** (bouton `?`), **raccourcis clavier personnalisables** (icône clavier)
+- **Assistant IA (Claude)** qui sait utiliser toutes ces fonctions
 
 ## Raccourcis clavier
 
@@ -63,6 +70,15 @@ Tu peux importer n'importe quel fichier audio de ton ordinateur (MP3, WAV, M4A�
 - Les morceaux d'Apple Music, Spotify, etc. sont protégés (DRM) : aucune appli ne peut les utiliser dans une vidéo.
 - Sources de musique libre : YouTube Audio Library, Pixabay Music, Uppbeat, Free Music Archive.
 - Même en « non répertorié », YouTube analyse les vidéos (Content ID) : une musique protégée peut faire bloquer ou couper le son de la vidéo.
+
+## Envoi sur YouTube : configuration (une seule fois, ≈ 5 minutes)
+
+1. Va sur [console.cloud.google.com](https://console.cloud.google.com), crée un projet (gratuit).
+2. « API et services » → « Bibliothèque » → active **YouTube Data API v3**.
+3. « Écran de consentement OAuth » : type « Externe », ajoute ton adresse Gmail comme utilisateur de test.
+4. « Identifiants » → « Créer des identifiants » → « ID client OAuth » → type **Application Web**,
+   origine JavaScript autorisée : l'adresse de ton Atelier (ex. `https://ton-pseudo.github.io`).
+5. Copie l'ID client (`….apps.googleusercontent.com`) et colle-le dans la fenêtre d'export d'Atelier.
 
 ## Lancer le projet sur ton ordinateur (pour le développement)
 
@@ -100,16 +116,15 @@ L'aperçu et l'export utilisent exactement le même moteur : ce que tu vois est 
 
 ## Idées pour la suite
 
-- Sous-titres automatiques (reconnaissance vocale sur l'ordinateur)
-- Atténuation automatique de la musique quand tu parles (ducking)
-- Courbes de vitesse (rampes), lecture à l'envers
-- Courbes de couleur, roues chromatiques, masques
-- Stabilisation, suivi de mouvement, détourage sans fond vert
-- Bibliothèque de musique libre intégrée, autocollants, modèles
+- Montage multicaméra, clips imbriqués
+- Masques dessinés à la main, rotoscopie
+- Version application de bureau (Windows / Mac)
 
 ## Licences des ressources incluses
 
 - Transitions : collection [gl-transitions](https://github.com/gl-transitions/gl-transitions), licence MIT
   (voir `public/data/gl-transitions-LICENSE.txt` ; auteur et licence de chaque transition dans `public/data/transitions.json`).
+- IA d'image : [MediaPipe](https://github.com/google-ai-edge/mediapipe) (Apache 2.0), modèles « selfie segmenter » et « BlazeFace » dans `public/models`.
+- Reconnaissance vocale : [transformers.js](https://github.com/huggingface/transformers.js) (Apache 2.0) et modèles Whisper (MIT), téléchargés au premier usage.
 - Liste des polices : métadonnées Google Fonts (paquet `google-font-metadata`, MIT). Les polices elles-mêmes sont
   chargées depuis Google Fonts, sous leurs licences libres (OFL / Apache).

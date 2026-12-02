@@ -7,6 +7,7 @@ import type {
   Clip,
   ClipType,
   Project,
+  SpeedPoint,
   TextStyle,
   Track,
   TrackKind,
@@ -14,7 +15,7 @@ import type {
 } from '../types';
 import { defaultColor as defaultColorParams, makeClip, makeTrack, uid } from './defaults';
 import { select, toast, update, useEditor } from './store';
-import { baseValue, clipEnd, EPS, getProp, projectDuration } from '../engine/timeline';
+import { clipEnd, curveAverage, EPS, getBase, getProp, projectDuration, setBase, sourceOffset, sourceSpan, sourceTime } from '../engine/timeline';
 import { EFFECTS_BY_ID, defaultEffectParams } from '../engine/effects';
 import { PEAKS_PER_SEC, useMedia } from '../media/registry';
 
@@ -38,9 +39,9 @@ const frame = () => 1 / useEditor.getState().project.fps;
 
 // ---------- Utilitaires internes ----------
 
-function shiftKeyframes(c: C, delta: number) {
-  for (const prop of Object.keys(c.keyframes) as AnimProp[]) {
-    const kfs = c.keyframes[prop];
+function shiftKeyframes(c: C | Clip, delta: number) {
+  for (const prop of Object.keys(c.keyframes)) {
+    const kfs = (c.keyframes as Record<string, { t: number }[] | undefined>)[prop];
     if (kfs) for (const k of kfs) k.t += delta;
   }
 }
@@ -51,46 +52,82 @@ function cloneClip(c: Clip | C): Clip {
   return copy;
 }
 
+/** Découpe une courbe de vitesse à la fraction f : [gauche, droite], chacune ramenée sur 0..1. */
+function splitCurve(pts: SpeedPoint[], f: number): [SpeedPoint[], SpeedPoint[]] {
+  const vAt = (x: number) => {
+    for (let i = 0; i < pts.length - 1; i++) {
+      const a = pts[i];
+      const b = pts[i + 1];
+      if (x >= a.x && x <= b.x) return a.v + ((b.v - a.v) * (x - a.x)) / Math.max(1e-6, b.x - a.x);
+    }
+    return pts[pts.length - 1].v;
+  };
+  const mid = { x: f, v: vAt(f) };
+  const left = [...pts.filter((q) => q.x < f), mid].map((q) => ({ x: q.x / Math.max(1e-6, f), v: q.v }));
+  const right = [mid, ...pts.filter((q) => q.x > f)].map((q) => ({ x: (q.x - f) / Math.max(1e-6, 1 - f), v: q.v }));
+  return [left, right];
+}
+
+/**
+ * Coupe le clip `c` à l'instant local `cut` : `c` devient la partie gauche, la partie droite est renvoyée.
+ * Gère la vitesse, les courbes de vitesse et la lecture à l'envers.
+ */
+function cutClip(c: C, cut: number): Clip {
+  const right = cloneClip(c);
+  const span = sourceSpan(c);
+  const off = sourceOffset(c, cut);
+  if (c.speedCurve && c.speedCurve.length >= 2) {
+    const [l, r] = splitCurve(c.speedCurve, cut / c.duration);
+    c.speedCurve = l;
+    right.speedCurve = r;
+  }
+  right.start = c.start + cut;
+  right.duration = c.duration - cut;
+  if (c.hold) right.inPoint = c.inPoint;
+  else if (c.reverse) {
+    right.inPoint = c.inPoint;
+    c.inPoint = c.inPoint + span - off;
+  } else right.inPoint = c.inPoint + off;
+  right.transition = null;
+  right.fadeIn = 0;
+  right.anim.inType = 'none';
+  shiftKeyframes(right, -cut);
+  if (right.motion) right.motion = { ...right.motion, dx: right.motion.dx.slice(Math.round(cut * right.motion.fps)), dy: right.motion.dy.slice(Math.round(cut * right.motion.fps)) };
+  c.duration = cut;
+  c.fadeOut = 0;
+  c.anim.outType = 'none';
+  return right;
+}
+
 /** Libère la plage [start, end[ d'une piste : les clips qui s'y trouvent sont rognés, coupés ou supprimés. */
 function carve(p: P, trackId: string, start: number, end: number, exclude: Set<string>) {
-  const additions: Clip[] = [];
-  p.clips = p.clips.filter((c) => {
-    if (c.trackId !== trackId || exclude.has(c.id)) return true;
+  const out: Clip[] = [];
+  for (const c of p.clips) {
+    if (c.trackId !== trackId || exclude.has(c.id)) {
+      out.push(c);
+      continue;
+    }
     const cs = c.start;
     const ce = clipEnd(c);
-    if (ce <= start + EPS || cs >= end - EPS) return true;
-    if (cs >= start - EPS && ce <= end + EPS) return false;
+    if (ce <= start + EPS || cs >= end - EPS) {
+      out.push(c);
+      continue;
+    }
+    if (cs >= start - EPS && ce <= end + EPS) continue;
     if (cs < start && ce > end) {
-      const right = cloneClip(c);
-      const cut = end - cs;
-      right.start = end;
-      right.inPoint = c.inPoint + cut * c.speed;
-      right.duration = ce - end;
-      right.transition = null;
-      right.fadeIn = 0;
-      right.anim.inType = 'none';
-      for (const prop of Object.keys(right.keyframes) as AnimProp[]) {
-        right.keyframes[prop]?.forEach((k) => (k.t -= cut));
-      }
-      additions.push(right);
-      c.duration = start - cs;
-      c.fadeOut = 0;
-      c.anim.outType = 'none';
-      return true;
+      const right = cutClip(c, end - cs);
+      cutClip(c, start - cs);
+      out.push(c, right);
+      continue;
     }
     if (cs < start) {
-      c.duration = start - cs;
-      return true;
+      cutClip(c, start - cs);
+      out.push(c);
+      continue;
     }
-    const cut = end - cs;
-    c.start = end;
-    c.inPoint += cut * c.speed;
-    c.duration = ce - end;
-    c.transition = null;
-    shiftKeyframes(c, -cut);
-    return true;
-  });
-  p.clips.push(...additions);
+    out.push(cutClip(c, end - cs));
+  }
+  p.clips = out;
 }
 
 /** Durée maximale d'un clip selon son média (Infinity pour images, textes…). */
@@ -227,21 +264,64 @@ export function updateClips(ids: string[], fn: (c: C) => void, mergeKey?: string
   }, mergeKey);
 }
 
-/** Déplace des clips (glisser-déposer). Écrase ce qui se trouve à l'arrivée. */
+/** Piste principale = la piste vidéo du bas. */
+export const mainTrackId = (p: Project) => [...p.tracks].reverse().find((t) => t.kind === 'video')?.id;
+
+/** Mode magnétique : la piste principale ne garde aucun trou. */
+function compactMain(p: P) {
+  if (!p.magnetic) return;
+  const id = mainTrackId(p);
+  let t = 0;
+  for (const c of p.clips.filter((x) => x.trackId === id).sort((a, b) => a.start - b.start)) {
+    c.start = t;
+    t += c.duration;
+  }
+}
+
+/** Ajoute aux identifiants les clips liés (son détaché) et groupés. */
+export function withLinked(p: Project, ids: string[]): string[] {
+  const keys = new Set<string>();
+  for (const c of p.clips) if (ids.includes(c.id)) {
+    if (c.linkId) keys.add('l' + c.linkId);
+    if (c.groupId) keys.add('g' + c.groupId);
+  }
+  if (!keys.size) return ids;
+  return [...new Set([...ids, ...p.clips.filter((c) => (c.linkId && keys.has('l' + c.linkId)) || (c.groupId && keys.has('g' + c.groupId))).map((c) => c.id)])];
+}
+
+/** Déplace des clips (glisser-déposer). Écrase ce qui se trouve à l'arrivée (ou insère, en mode magnétique). */
 export function moveClips(moves: { id: string; start: number; trackId: string }[]) {
   update((p) => {
-    const ids = new Set(moves.map((m) => m.id));
+    // Les clips liés suivent le même décalage.
+    const all = [...moves];
     for (const m of moves) {
+      const c = p.clips.find((x) => x.id === m.id);
+      if (!c?.linkId) continue;
+      const delta = m.start - c.start;
+      for (const o of p.clips) {
+        if (o.linkId === c.linkId && !all.some((x) => x.id === o.id)) all.push({ id: o.id, start: o.start + delta, trackId: o.trackId });
+      }
+    }
+    const ids = new Set(all.map((m) => m.id));
+    const main = mainTrackId(p);
+    for (const m of all) {
       const c = p.clips.find((x) => x.id === m.id);
       if (!c) continue;
       const tr = p.tracks.find((t) => t.id === m.trackId);
       if (tr && trackAccepts(tr, c.type) && !tr.locked) c.trackId = m.trackId;
       c.start = Math.max(0, m.start);
     }
-    for (const m of moves) {
+    for (const m of all) {
       const c = p.clips.find((x) => x.id === m.id);
-      if (c) carve(p, c.trackId, c.start, clipEnd(c), ids);
+      if (!c) continue;
+      if (p.magnetic && c.trackId === main) {
+        // Insertion : le clip se glisse entre les autres au lieu de les écraser.
+        const others = p.clips.filter((x) => x.trackId === main && !ids.has(x.id)).sort((a, b) => a.start - b.start);
+        const before = others.filter((x) => x.start + x.duration / 2 < c.start);
+        c.start = before.length ? clipEnd(before[before.length - 1]) - 1e-4 : -1e-4;
+      } else carve(p, c.trackId, c.start, clipEnd(c), ids);
     }
+    compactMain(p);
   });
 }
 
@@ -251,38 +331,72 @@ export function trimClip(id: string, edge: 'start' | 'end', t: number, mergeKey:
     const c = p.clips.find((x) => x.id === id);
     if (!c) return;
     const f = 1 / p.fps;
-    const isMedia = c.type === 'video' || c.type === 'audio';
+    const isMedia = (c.type === 'video' || c.type === 'audio') && !c.hold;
+    const curve = !!c.speedCurve && c.speedCurve.length >= 2;
+    const asset = p.assets.find((x) => x.id === c.assetId);
+    const assetDur = asset?.duration || Infinity;
     const neighbours = p.clips.filter((x) => x.trackId === c.trackId && x.id !== c.id);
+    const span = sourceSpan(c);
     if (edge === 'start') {
       const end = clipEnd(c);
-      const prevEnd = Math.max(0, ...neighbours.filter((x) => clipEnd(x) <= c.start + EPS).map(clipEnd));
+      const prevEnd = p.magnetic && c.trackId === mainTrackId(p) ? 0 : Math.max(0, ...neighbours.filter((x) => clipEnd(x) <= c.start + EPS).map(clipEnd));
       let ns = Math.min(Math.max(t, prevEnd), end - f);
-      if (isMedia) ns = Math.max(ns, c.start - c.inPoint / c.speed);
+      if (isMedia) {
+        // Combien peut-on rallonger vers la gauche ?
+        const room = curve ? 0 : c.reverse ? (assetDur - c.inPoint - span) / c.speed : c.inPoint / c.speed;
+        ns = Math.max(ns, c.start - room);
+      }
       const delta = ns - c.start;
-      c.inPoint = Math.max(0, c.inPoint + delta * c.speed);
-      c.start = ns;
-      c.duration = end - ns;
-      shiftKeyframes(c, -delta);
+      if (Math.abs(delta) < 1e-9) return;
+      if (delta > 0) {
+        const right = cutClip(c, delta);
+        Object.assign(c, { ...right, id: c.id, transition: c.transition, anim: { ...right.anim, inType: c.anim.inType }, fadeIn: c.fadeIn, fadeOut: right.fadeOut });
+      } else {
+        if (isMedia && !c.reverse) c.inPoint = Math.max(0, c.inPoint + delta * c.speed);
+        c.start = ns;
+        c.duration = end - ns;
+        shiftKeyframes(c, -delta);
+      }
     } else {
-      const nextStart = Math.min(Infinity, ...neighbours.filter((x) => x.start >= clipEnd(c) - EPS).map((x) => x.start));
+      const nextStart = p.magnetic && c.trackId === mainTrackId(p) ? Infinity : Math.min(Infinity, ...neighbours.filter((x) => x.start >= clipEnd(c) - EPS).map((x) => x.start));
       let ne = Math.max(t, c.start + f);
       ne = Math.min(ne, nextStart);
       if (isMedia) {
-        const a = p.assets.find((x) => x.id === c.assetId);
-        if (a?.duration) ne = Math.min(ne, c.start + (a.duration - c.inPoint) / c.speed);
+        const room = curve ? 0 : c.reverse ? c.inPoint / c.speed : (assetDur - c.inPoint - span) / c.speed;
+        ne = Math.min(ne, clipEnd(c) + room);
       }
-      c.duration = Math.max(f, ne - c.start);
+      const newDur = Math.max(f, ne - c.start);
+      if (newDur < c.duration) {
+        if (isMedia && (c.reverse || curve)) cutClip(c, newDur);
+        else c.duration = newDur;
+      } else {
+        if (isMedia && c.reverse) c.inPoint = Math.max(0, c.inPoint - (newDur - c.duration) * c.speed);
+        c.duration = newDur;
+      }
     }
+    compactMain(p);
+  }, mergeKey);
+}
+
+/** Glisse le contenu d'un clip sans le déplacer (slip) : décale son point d'entrée. */
+export function slipClip(id: string, deltaSource: number, mergeKey: string) {
+  update((p) => {
+    const c = p.clips.find((x) => x.id === id);
+    if (!c || (c.type !== 'video' && c.type !== 'audio') || c.hold) return;
+    const a = p.assets.find((x) => x.id === c.assetId);
+    const max = Math.max(0, (a?.duration ?? Infinity) - sourceSpan(c));
+    c.inPoint = Math.min(max, Math.max(0, c.inPoint + deltaSource));
   }, mergeKey);
 }
 
 export function splitAt(t: number, ids?: string[]) {
   const s = useEditor.getState();
+  const wanted = ids && ids.length ? withLinked(s.project, ids) : null;
   const targets = s.project.clips.filter(
     (c) =>
       c.start + EPS < t &&
       clipEnd(c) - EPS > t &&
-      (ids && ids.length ? ids.includes(c.id) : !s.project.tracks.find((tr) => tr.id === c.trackId)?.locked),
+      (wanted ? wanted.includes(c.id) : !s.project.tracks.find((tr) => tr.id === c.trackId)?.locked),
   );
   if (!targets.length) {
     toast('Place le curseur sur un clip pour le couper.');
@@ -290,20 +404,14 @@ export function splitAt(t: number, ids?: string[]) {
   }
   const newSel: string[] = [];
   update((p) => {
+    const links = new Map<string, string>();
     for (const tc of targets) {
       const c = p.clips.find((x) => x.id === tc.id)!;
-      const cut = t - c.start;
-      const right = cloneClip(c);
-      right.start = t;
-      right.duration = c.duration - cut;
-      right.inPoint = c.inPoint + cut * c.speed;
-      right.transition = null;
-      right.fadeIn = 0;
-      right.anim.inType = 'none';
-      for (const prop of Object.keys(right.keyframes) as AnimProp[]) right.keyframes[prop]?.forEach((k) => (k.t -= cut));
-      c.duration = cut;
-      c.fadeOut = 0;
-      c.anim.outType = 'none';
+      const right = cutClip(c, t - c.start);
+      if (c.linkId) {
+        if (!links.has(c.linkId)) links.set(c.linkId, uid('l_'));
+        right.linkId = links.get(c.linkId)!;
+      }
       p.clips.push(right);
       newSel.push(right.id);
     }
@@ -324,6 +432,7 @@ export function deleteClips(ids: string[], ripple = false) {
         }
       }
     }
+    compactMain(p);
   });
   select([]);
 }
@@ -381,6 +490,12 @@ export function detachAudio(id: string) {
     const audio = makeClip('audio', '', c.start, c.duration, a);
     audio.inPoint = c.inPoint;
     audio.speed = c.speed;
+    audio.speedCurve = c.speedCurve ? JSON.parse(JSON.stringify(c.speedCurve)) : null;
+    audio.reverse = c.reverse;
+    audio.audioFx = { ...c.audioFx };
+    const link = c.linkId ?? uid('l_');
+    c.linkId = link;
+    audio.linkId = link;
     audio.volume = c.volume;
     audio.fadeIn = c.fadeIn;
     audio.fadeOut = c.fadeOut;
@@ -414,7 +529,7 @@ export function setTransition(ids: string[], type: TransitionType, duration = 0.
 
 // ---------- Images clés ----------
 
-export function toggleKeyframe(id: string, prop: AnimProp, localT: number) {
+export function toggleKeyframe(id: string, prop: AnimProp | string, localT: number) {
   update((p) => {
     const c = p.clips.find((x) => x.id === id);
     if (!c) return;
@@ -424,8 +539,7 @@ export function toggleKeyframe(id: string, prop: AnimProp, localT: number) {
       const removed = kfs.splice(i, 1)[0];
       if (!kfs.length) {
         delete c.keyframes[prop];
-        if (prop === 'volume') c.volume = removed.v;
-        else c.transform[prop] = removed.v;
+        setBase(c, prop, removed.v);
       } else c.keyframes[prop] = kfs;
     } else {
       const v = getProp(c, prop, localT);
@@ -436,8 +550,8 @@ export function toggleKeyframe(id: string, prop: AnimProp, localT: number) {
   });
 }
 
-/** Modifie une propriété animable : met à jour l'image clé à l'instant courant s'il y en a, sinon la valeur de base. */
-export function setAnimProp(ids: string[], prop: AnimProp, value: number, localTimes: Record<string, number>, mergeKey: string) {
+/** Modifie un réglage animable : met à jour l'image clé à l'instant courant s'il y en a, sinon la valeur de base. */
+export function setAnimProp(ids: string[], prop: AnimProp | string, value: number, localTimes: Record<string, number>, mergeKey: string) {
   update((p) => {
     for (const c of p.clips) {
       if (!ids.includes(c.id)) continue;
@@ -450,20 +564,18 @@ export function setAnimProp(ids: string[], prop: AnimProp, value: number, localT
           kfs.push({ t: lt, v: value, ease: 'ease' });
           kfs.sort((a, b) => a.t - b.t);
         }
-      } else if (prop === 'volume') c.volume = value;
-      else c.transform[prop] = value;
+      } else setBase(c, prop, value);
     }
   }, mergeKey);
 }
 
-export function clearKeyframes(id: string, prop: AnimProp) {
+export function clearKeyframes(id: string, prop: AnimProp | string) {
   update((p) => {
     const c = p.clips.find((x) => x.id === id);
     if (!c || !c.keyframes[prop]) return;
-    const v = baseValue(c, prop);
+    const v = c.keyframes[prop]![0]?.v ?? getBase(c, prop);
     delete c.keyframes[prop];
-    if (prop === 'volume') c.volume = v;
-    else c.transform[prop] = v;
+    setBase(c, prop, v);
   });
 }
 
@@ -489,7 +601,9 @@ export function setSpeed(ids: string[], speed: number, mergeKey: string) {
     for (const c of p.clips) {
       if (!ids.includes(c.id) || (c.type !== 'video' && c.type !== 'audio')) continue;
       const s = Math.min(16, Math.max(0.1, speed));
-      const srcLen = c.duration * c.speed;
+      const srcLen = sourceSpan(c);
+      c.speedCurve = null;
+      c.speedCurveName = null;
       let d = srcLen / s;
       const a = p.assets.find((x) => x.id === c.assetId);
       if (a?.duration) d = Math.min(d, (a.duration - c.inPoint) / s);
@@ -590,19 +704,11 @@ export function freezeFrame(t: number, duration = 2) {
   let id = '';
   update((p) => {
     const c = p.clips.find((x) => x.id === target.id)!;
-    const srcT = c.hold ? c.inPoint : c.inPoint + (t - c.start) * c.speed;
+    const srcT = Math.max(0, sourceTime(c, t));
     for (const x of p.clips) if (x.trackId === c.trackId && x.id !== c.id && x.start >= t - EPS) x.start += duration;
     if (t > c.start + EPS && t < clipEnd(c) - EPS) {
-      const right = cloneClip(c);
-      const cut = t - c.start;
+      const right = cutClip(c, t - c.start);
       right.start = t + duration;
-      right.duration = c.duration - cut;
-      right.inPoint = c.inPoint + cut * c.speed;
-      right.transition = null;
-      right.anim.inType = 'none';
-      for (const prop of Object.keys(right.keyframes) as AnimProp[]) right.keyframes[prop]?.forEach((k) => (k.t -= cut));
-      c.duration = cut;
-      c.anim.outType = 'none';
       p.clips.push(right);
     } else if (t <= c.start + EPS) {
       c.start += duration;
@@ -613,6 +719,9 @@ export function freezeFrame(t: number, duration = 2) {
     hold.inPoint = srcT;
     hold.hold = true;
     hold.muted = true;
+    hold.reverse = false;
+    hold.speedCurve = null;
+    hold.linkId = null;
     hold.transition = null;
     hold.anim = { ...hold.anim, inType: 'none', outType: 'none' };
     hold.keyframes = {};
@@ -715,4 +824,199 @@ export function removeSilences(clipId: string, thresholdDb = -38, minDuration = 
   const total = ranges.reduce((s, [a, b]) => s + (b - a), 0);
   toast(`${ranges.length} silence(s) supprimé(s) · ${total.toFixed(1)} s gagnées.`);
   return ranges.length;
+}
+
+// ---------- Courbes de vitesse et lecture à l'envers ----------
+
+export const SPEED_CURVES: { id: string; name: string; points: SpeedPoint[] }[] = [
+  { id: 'hero', name: 'Héros', points: [{ x: 0, v: 1 }, { x: 0.35, v: 1.3 }, { x: 0.45, v: 0.2 }, { x: 0.65, v: 0.2 }, { x: 0.75, v: 1.3 }, { x: 1, v: 1 }] },
+  { id: 'montage', name: 'Montage', points: [{ x: 0, v: 2.5 }, { x: 0.35, v: 2.5 }, { x: 0.45, v: 0.5 }, { x: 0.6, v: 0.5 }, { x: 0.7, v: 2.5 }, { x: 1, v: 2.5 }] },
+  { id: 'bullet', name: 'Balle (bullet time)', points: [{ x: 0, v: 1.5 }, { x: 0.4, v: 1.5 }, { x: 0.5, v: 0.1 }, { x: 0.6, v: 1.5 }, { x: 1, v: 1.5 }] },
+  { id: 'jump', name: 'Saut', points: [{ x: 0, v: 0.6 }, { x: 0.42, v: 0.6 }, { x: 0.5, v: 4 }, { x: 0.58, v: 0.6 }, { x: 1, v: 0.6 }] },
+  { id: 'flash-in', name: 'Accélération', points: [{ x: 0, v: 0.5 }, { x: 1, v: 4 }] },
+  { id: 'flash-out', name: 'Ralentissement', points: [{ x: 0, v: 4 }, { x: 1, v: 0.5 }] },
+  { id: 'pulse', name: 'Pulsation', points: [{ x: 0, v: 1 }, { x: 0.2, v: 3 }, { x: 0.4, v: 0.5 }, { x: 0.6, v: 3 }, { x: 0.8, v: 0.5 }, { x: 1, v: 1 }] },
+  { id: 'dramatic', name: 'Dramatique', points: [{ x: 0, v: 1 }, { x: 0.6, v: 1 }, { x: 0.75, v: 0.25 }, { x: 1, v: 0.25 }] },
+];
+
+/** Applique une courbe de vitesse (ou null pour revenir à une vitesse constante). La portion de média reste la même. */
+export function setSpeedCurve(ids: string[], points: SpeedPoint[] | null, name: string | null) {
+  update((p) => {
+    for (const c of p.clips) {
+      if (!ids.includes(c.id) || (c.type !== 'video' && c.type !== 'audio') || c.hold) continue;
+      const span = sourceSpan(c);
+      if (points && points.length >= 2) {
+        const pts = [...points].sort((a, b) => a.x - b.x).map((q) => ({ x: Math.min(1, Math.max(0, q.x)), v: Math.min(16, Math.max(0.05, q.v)) }));
+        c.speedCurve = pts;
+        c.speedCurveName = name;
+        c.duration = Math.max(1 / p.fps, span / curveAverage(pts));
+      } else {
+        c.speedCurve = null;
+        c.speedCurveName = null;
+        c.duration = Math.max(1 / p.fps, span / c.speed);
+      }
+      for (const x of p.clips) {
+        // Pas d'écrasement : on repousse ce qui suit sur la piste si le clip s'allonge.
+        if (x.id === c.id || x.trackId !== c.trackId) continue;
+        const prevEnd = clipEnd(c);
+        if (x.start < prevEnd && x.start > c.start) x.start = prevEnd;
+      }
+    }
+    compactMain(p);
+  });
+}
+
+export function setReverse(ids: string[], reverse: boolean) {
+  updateClips(ids, (c) => {
+    if (c.type === 'video' || c.type === 'audio') c.reverse = reverse;
+  });
+  if (reverse) toast("Lecture à l'envers activée. L'aperçu est moins fluide, l'export sera parfait.");
+}
+
+// ---------- Volume harmonisé et atténuation automatique ----------
+
+/** Règle le volume des clips pour atteindre un niveau moyen commun (≈ -14 LUFS, la norme YouTube). */
+export async function normalizeClips(ids: string[], targetDb = -16) {
+  const { measureLoudness } = await import('../export/exporter');
+  const p = useEditor.getState().project;
+  const gains: Record<string, number> = {};
+  for (const id of ids) {
+    const l = await measureLoudness(p, id);
+    if (l === null) continue;
+    gains[id] = Math.min(4, Math.max(0.05, Math.pow(10, (targetDb - l) / 20)));
+  }
+  const n = Object.keys(gains).length;
+  if (!n) {
+    toast("Impossible de mesurer le son de ces clips.", 'error');
+    return 0;
+  }
+  updateClips(Object.keys(gains), (c) => {
+    delete c.keyframes.volume;
+    c.volume = gains[c.id];
+  });
+  toast(`Volume harmonisé sur ${n} clip(s).`);
+  return n;
+}
+
+/** Plages où quelqu'un parle (tous les clips sonores sauf ceux exclus), en temps de timeline. */
+export function speechRanges(exclude: string[]): [number, number][] {
+  const p = useEditor.getState().project;
+  const withAudio = new Set(p.assets.filter((a) => a.hasAudio).map((a) => a.id));
+  const ranges: [number, number][] = [];
+  for (const c of p.clips) {
+    if (exclude.includes(c.id) || c.muted || !c.assetId || !withAudio.has(c.assetId)) continue;
+    if (c.type !== 'video' && c.type !== 'audio') continue;
+    const track = p.tracks.find((t) => t.id === c.trackId);
+    if (track?.muted) continue;
+    const silences = findSilences(c.id, -40, 0.4);
+    let cur = c.start;
+    for (const [a, b] of silences) {
+      if (a > cur + 0.05) ranges.push([cur, a]);
+      cur = b;
+    }
+    if (clipEnd(c) > cur + 0.05) ranges.push([cur, clipEnd(c)]);
+  }
+  ranges.sort((a, b) => a[0] - b[0]);
+  const merged: [number, number][] = [];
+  for (const r of ranges) {
+    const last = merged[merged.length - 1];
+    if (last && r[0] <= last[1] + 0.6) last[1] = Math.max(last[1], r[1]);
+    else merged.push([...r]);
+  }
+  return merged;
+}
+
+/** Baisse automatiquement la musique quand quelqu'un parle (images clés de volume). */
+export function duckMusic(musicIds: string[], depthDb = 12) {
+  const p0 = useEditor.getState().project;
+  const music = p0.clips.filter((c) => musicIds.includes(c.id) && (c.type === 'audio' || c.type === 'video'));
+  if (!music.length) {
+    toast('Sélectionne le clip de musique à atténuer.');
+    return 0;
+  }
+  const speech = speechRanges(musicIds);
+  if (!speech.length) {
+    toast('Aucune voix détectée dans les autres clips.');
+    return 0;
+  }
+  const k = Math.pow(10, -depthDb / 20);
+  update((p) => {
+    for (const c of p.clips) {
+      if (!musicIds.includes(c.id)) continue;
+      const base = c.keyframes.volume?.length ? c.keyframes.volume[0].v : c.volume;
+      const low = base * k;
+      const pts: { t: number; v: number }[] = [];
+      for (const [a, b] of speech) {
+        const la = a - c.start;
+        const lb = b - c.start;
+        if (lb < 0 || la > c.duration) continue;
+        pts.push({ t: la - 0.3, v: base }, { t: la, v: low }, { t: lb, v: low }, { t: lb + 0.5, v: base });
+      }
+      const kfs = pts
+        .map((q) => ({ t: Math.min(c.duration, Math.max(0, q.t)), v: q.v, ease: 'ease' as const }))
+        .sort((a, b) => a.t - b.t)
+        .filter((q, i, arr) => i === 0 || q.t - arr[i - 1].t > 0.02);
+      if (kfs.length) {
+        c.keyframes.volume = kfs;
+        c.volume = base;
+      }
+    }
+  });
+  toast(`Musique atténuée pendant ${speech.length} passage(s) parlé(s).`);
+  return speech.length;
+}
+
+// ---------- Liens, groupes, mode magnétique ----------
+
+export function unlinkClips(ids: string[]) {
+  updateClips(ids, (c) => void (c.linkId = null));
+  toast('Clips déliés.');
+}
+
+export function groupClips(ids: string[]) {
+  if (ids.length < 2) {
+    toast('Sélectionne au moins deux clips (Maj + clic) pour les grouper.');
+    return;
+  }
+  const g = uid('g_');
+  updateClips(ids, (c) => void (c.groupId = g));
+  toast(`${ids.length} clips groupés.`);
+}
+
+export function ungroupClips(ids: string[]) {
+  updateClips(ids, (c) => void (c.groupId = null));
+  toast('Groupe défait.');
+}
+
+export function toggleMagnetic() {
+  const on = !useEditor.getState().project.magnetic;
+  update((p) => {
+    p.magnetic = on;
+    compactMain(p);
+  });
+  toast(on ? 'Mode magnétique : la piste principale se referme toute seule.' : 'Mode magnétique désactivé.');
+}
+
+// ---------- Harmonisation des couleurs ----------
+
+/** Rapproche les couleurs des clips de celles d'un plan de référence (transfert moyenne / contraste par canal). */
+export async function matchColor(ids: string[], refId: string) {
+  const { clipColorStats } = await import('../export/exporter');
+  const p = useEditor.getState().project;
+  const ref = await clipColorStats(p, refId);
+  if (!ref) return;
+  const results: Record<string, { gain: [number, number, number]; offset: [number, number, number] }> = {};
+  for (const id of ids) {
+    if (id === refId) continue;
+    const st = await clipColorStats(p, id);
+    if (!st) continue;
+    const gain = st.std.map((sd, k) => Math.min(2, Math.max(0.5, ref.std[k] / Math.max(1e-3, sd)))) as [number, number, number];
+    const offset = st.mean.map((m, k) => ref.mean[k] - m * gain[k]) as [number, number, number];
+    results[id] = { gain, offset };
+  }
+  updateClips(Object.keys(results), (c) => {
+    c.color.match = results[c.id];
+    c.filterName = null;
+  });
+  toast('Couleurs harmonisées avec le plan de référence.');
 }

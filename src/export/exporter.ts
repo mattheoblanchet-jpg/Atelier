@@ -27,8 +27,10 @@ import {
 import type { Clip, Project } from '../types';
 import { Compositor } from '../engine/compositor';
 import { FrameRenderer } from '../engine/frame';
-import { audioGain, audioWindows, isGLTransition, projectDuration, sourceTime, trackWindows, type AudioWindow } from '../engine/timeline';
+import { audioGain, audioWindows, isGLTransition, projectDuration, sourceSpan, sourceTime, speedAt, trackWindows, type AudioWindow } from '../engine/timeline';
+import { buildChain, ensureWorklets, isNeutral, reverseBuffer, timeStretch } from '../engine/audioChain';
 import { loadTransitions } from '../engine/gltransitions';
+import { segmenter } from '../ai/vision';
 import { ensureFonts } from '../engine/text';
 import { getBitmap, getFile, getLut } from '../media/registry';
 
@@ -202,11 +204,12 @@ export async function mixAudio(
 ): Promise<AudioBuffer | null> {
   const hasAudio = new Set(p.assets.filter((a) => a.hasAudio).map((a) => a.id));
   const windows: AudioWindow[] = audioWindows(p, (id) => hasAudio.has(id)).filter(
-    (w) => w.to > rangeStart && w.from < rangeEnd && !w.clip.muted && !w.track.muted,
+    (w) => w.to > rangeStart && w.from < rangeEnd && !w.clip.muted && !w.track.muted && !w.clip.hold,
   );
   if (!windows.length) return null;
   const length = Math.max(1, Math.ceil((rangeEnd - rangeStart) * SAMPLE_RATE));
   const ctx = new OfflineAudioContext(2, length, SAMPLE_RATE);
+  const worklets = await ensureWorklets(ctx);
   let done = 0;
   for (const w of windows) {
     if (signal?.aborted) throw new DOMException('Annulé', 'AbortError');
@@ -214,28 +217,90 @@ export async function mixAudio(
     const asset = p.assets.find((a) => a.id === c.assetId);
     const file = c.assetId ? getFile(c.assetId) : null;
     if (!asset || !file) continue;
-    const tFrom = Math.max(w.from, rangeStart, c.start - c.inPoint / c.speed);
+    const tFrom = Math.max(w.from, rangeStart);
     const tTo = Math.min(w.to, rangeEnd);
-    const srcFrom = Math.max(0, sourceTime(c, tFrom));
-    const srcTo = Math.min(asset.duration, sourceTime(c, tTo));
+    if (tTo <= tFrom) continue;
+    const s0 = sourceTime(c, tFrom);
+    const s1 = sourceTime(c, tTo);
+    const srcFrom = Math.max(0, Math.min(s0, s1));
+    const srcTo = Math.min(asset.duration, Math.max(s0, s1));
     if (srcTo <= srcFrom) continue;
-    const buf = await decodeRange(file, asset.id, srcFrom, srcTo);
+    let buf = await decodeRange(file, asset.id, srcFrom, srcTo);
     if (!buf) continue;
+    // Le son peut commencer après tFrom si le début du média est dépassé (fenêtre de transition).
+    let startAt = tFrom;
+    if (!c.reverse && s0 < 0) startAt = tFrom + (0 - s0) / Math.max(0.01, speedAt(c, tFrom - c.start));
+    if (c.reverse) buf = reverseBuffer(buf);
     const node = ctx.createBufferSource();
-    node.buffer = buf;
-    node.playbackRate.value = c.speed;
+    const curve = c.speedCurve && c.speedCurve.length >= 2;
+    if (curve) {
+      // Rampe de vitesse : la hauteur suit la vitesse (comme une platine).
+      node.buffer = buf;
+      const n = Math.max(2, Math.ceil((tTo - startAt) * 50));
+      const rates = new Float32Array(n);
+      for (let i = 0; i < n; i++) rates[i] = speedAt(c, startAt - c.start + ((tTo - startAt) * i) / (n - 1));
+      node.playbackRate.setValueCurveAtTime(rates, startAt - rangeStart, tTo - startAt);
+    } else if (Math.abs(c.speed - 1) > 1e-3) {
+      // Vitesse constante : on étire le son pour garder la hauteur de la voix.
+      node.buffer = timeStretch(buf, c.speed);
+    } else node.buffer = buf;
     const gain = ctx.createGain();
     const span = tTo - tFrom;
     const n = Math.max(2, Math.ceil(span * 100));
-    const curve = new Float32Array(n);
-    for (let i = 0; i < n; i++) curve[i] = audioGain(w, w.track, tFrom + (span * i) / (n - 1));
-    gain.gain.setValueCurveAtTime(curve, tFrom - rangeStart, span);
-    node.connect(gain).connect(ctx.destination);
-    node.start(tFrom - rangeStart);
-    node.stop(tTo - rangeStart);
+    const g = new Float32Array(n);
+    for (let i = 0; i < n; i++) g[i] = audioGain(w, w.track, tFrom + (span * i) / (n - 1));
+    gain.gain.setValueCurveAtTime(g, tFrom - rangeStart, span);
+    if (isNeutral(c.audioFx)) node.connect(gain);
+    else {
+      const chain = buildChain(ctx, c.audioFx, worklets);
+      node.connect(chain.input);
+      chain.output.connect(gain);
+    }
+    gain.connect(ctx.destination);
+    node.start(startAt - rangeStart);
+    node.stop(tTo - rangeStart + 0.05);
     onProgress?.(++done / windows.length);
   }
   return ctx.startRendering();
+}
+
+/** Son du média couvert par un clip (dans l'ordre du fichier source). */
+export async function decodeRangeForClip(p: Project, c: Clip): Promise<AudioBuffer | null> {
+  const asset = p.assets.find((a) => a.id === c.assetId);
+  const file = c.assetId ? getFile(c.assetId) : null;
+  if (!asset || !file) return null;
+  const a = Math.max(0, c.inPoint);
+  const b = Math.min(asset.duration, c.inPoint + sourceSpan(c));
+  if (b <= a) return null;
+  return decodeRange(file, asset.id, a, b);
+}
+
+/** Mesure le volume moyen (dBFS) d'un clip pour la normalisation. */
+export async function measureLoudness(p: Project, clipId: string): Promise<number | null> {
+  const c = p.clips.find((x) => x.id === clipId);
+  const asset = p.assets.find((a) => a.id === c?.assetId);
+  const file = c?.assetId ? getFile(c.assetId) : null;
+  if (!c || !asset || !file) return null;
+  const a = Math.max(0, Math.min(sourceTime(c, c.start), sourceTime(c, c.start + c.duration)));
+  const b = Math.min(asset.duration, Math.max(sourceTime(c, c.start), sourceTime(c, c.start + c.duration)));
+  const buf = await decodeRange(file, asset.id, a, Math.min(b, a + 600));
+  if (!buf) return null;
+  const block = Math.round(buf.sampleRate * 0.4);
+  const energies: number[] = [];
+  for (let i = 0; i + block <= buf.length; i += block) {
+    let e = 0;
+    for (let ch = 0; ch < buf.numberOfChannels; ch++) {
+      const d = buf.getChannelData(ch);
+      for (let k = i; k < i + block; k++) e += d[k] * d[k];
+    }
+    energies.push(e / (block * buf.numberOfChannels));
+  }
+  // Ignore les silences (comme la norme LUFS) : blocs à plus de 20 dB sous la moyenne.
+  const mean = energies.reduce((x, y) => x + y, 0) / Math.max(1, energies.length);
+  const kept = energies.filter((e) => e > mean * 0.01 && e > 1e-7);
+  if (!kept.length) return null;
+  const avg = kept.reduce((x, y) => x + y, 0) / kept.length;
+  return 10 * Math.log10(avg);
 }
 
 // ---------- Export ----------
@@ -260,6 +325,10 @@ export async function exportVideo(project: Project, opts: ExportOptions): Promis
 
   onProgress(0, 'Préparation…');
   if (p.clips.some((c) => isGLTransition(c.transition?.type))) await loadTransitions();
+  if (p.clips.some((c) => c.segment?.enabled)) {
+    onProgress(0, 'Chargement du détourage IA…');
+    await segmenter();
+  }
   await ensureFonts(p.clips.filter((c) => c.text).map((c) => c.text!));
   for (const a of p.assets) {
     if (a.kind === 'image') await getBitmap(a.id).catch(() => null);
@@ -387,7 +456,7 @@ export async function exportVideo(project: Project, opts: ExportOptions): Promis
 
 // ---------- Export du son seul (WAV) ----------
 
-function encodeWav(buf: AudioBuffer): Blob {
+export function encodeWav(buf: AudioBuffer): Blob {
   const ch = Math.min(2, buf.numberOfChannels);
   const n = buf.length;
   const bytes = 44 + n * ch * 2;
@@ -429,6 +498,9 @@ export async function exportAudioWav(project: Project, range: [number, number], 
 export async function exportFrame(project: Project, t: number, width: number, height: number): Promise<Blob> {
   const p = project;
   if (p.clips.some((c) => isGLTransition(c.transition?.type))) await loadTransitions();
+  if (p.clips.some((c) => c.segment?.enabled)) {
+    await segmenter();
+  }
   await ensureFonts(p.clips.filter((c) => c.text).map((c) => c.text!));
   for (const a of p.assets) if (a.kind === 'image') await getBitmap(a.id).catch(() => null);
   const canvas = document.createElement('canvas');
@@ -465,4 +537,33 @@ export async function exportFrame(project: Project, t: number, width: number, he
     frames.dispose();
     comp.dispose();
   }
+}
+
+/** Statistiques de couleur (moyenne, écart-type par canal) d'un plan, sans son étalonnage. */
+export async function clipColorStats(project: Project, clipId: string): Promise<{ mean: number[]; std: number[] } | null> {
+  const c = project.clips.find((x) => x.id === clipId);
+  if (!c) return null;
+  const neutral = { ...c, color: { ...c.color, exposure: 0, contrast: 0, saturation: 0, vibrance: 0, temperature: 0, tint: 0, highlights: 0, shadows: 0, hue: 0, fade: 0, splitAmount: 0, lutId: null, match: null, wheels: { lift: { x: 0, y: 0, l: 0 }, gamma: { x: 0, y: 0, l: 0 }, gain: { x: 0, y: 0, l: 0 } }, curves: { master: [[0, 0], [1, 1]] as [number, number][], r: [[0, 0], [1, 1]] as [number, number][], g: [[0, 0], [1, 1]] as [number, number][], b: [[0, 0], [1, 1]] as [number, number][] } },
+    fx: [], effects: { blur: 0, vignette: 0, grain: 0, sharpen: 0 }, fit: 'cover' as const, transform: { ...c.transform, x: 0, y: 0, scale: 1, rotation: 0, opacity: 1 },
+    anim: { ...c.anim, inType: 'none' as const, outType: 'none' as const, loopType: 'none' as const }, transition: null, mask: { ...c.mask, type: 'none' as const }, keyframes: {} };
+  const temp: Project = { ...project, background: '#000000', clips: [{ ...neutral, start: 0 }], tracks: project.tracks };
+  const blob = await exportFrame(temp, Math.min(c.duration / 2, 2), 320, Math.max(2, Math.round((320 * project.height) / project.width / 2) * 2));
+  const bm = await createImageBitmap(blob);
+  const cv = document.createElement('canvas');
+  cv.width = bm.width;
+  cv.height = bm.height;
+  const g = cv.getContext('2d')!;
+  g.drawImage(bm, 0, 0);
+  const d = g.getImageData(0, 0, cv.width, cv.height).data;
+  const sum = [0, 0, 0];
+  const sq = [0, 0, 0];
+  const n = d.length / 4;
+  for (let i = 0; i < d.length; i += 4) for (let k = 0; k < 3; k++) {
+    const v = d[i + k] / 255;
+    sum[k] += v;
+    sq[k] += v * v;
+  }
+  const mean = sum.map((x) => x / n);
+  const std = sq.map((x, k) => Math.sqrt(Math.max(1e-6, x / n - mean[k] * mean[k])));
+  return { mean, std };
 }

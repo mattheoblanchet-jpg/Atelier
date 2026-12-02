@@ -3,7 +3,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { Download, X } from 'lucide-react';
 import { canEncodeVideo, type VideoCodec } from 'mediabunny';
-import { useEditor } from '../state/store';
+import { toast, useEditor } from '../state/store';
+import { youtubeChapters } from '../ai/transcribe';
+import { getClientId, setClientId, uploadToYoutube } from '../export/youtube';
 import { CODECS_FOR, exportAudioWav, exportFrame, exportVideo, pickCodecs, type ExportQuality } from '../export/exporter';
 import { clipEnd, fmtTime, projectDuration } from '../engine/timeline';
 import { Row, Segmented, Select, Slider } from './controls';
@@ -23,6 +25,16 @@ const RESOLUTIONS = [
 const FPS = [24, 25, 30, 48, 50, 60, 90, 120];
 
 type Mode = 'video' | 'audio' | 'frame';
+
+const PRESETS: { id: string; name: string; short?: number; fps?: number; quality: ExportQuality | 'custom'; mbps?: number; codec?: 'auto' | VideoCodec; ratio?: [number, number] }[] = [
+  { id: 'yt1080', name: 'YouTube 1080p', short: 1080, quality: 'high' },
+  { id: 'yt4k', name: 'YouTube 4K', short: 2160, quality: 'very-high' },
+  { id: 'tiktok', name: 'TikTok / Reels / Shorts', short: 1080, fps: 30, quality: 'high', ratio: [9, 16] },
+  { id: 'insta', name: 'Post Instagram (4:5)', short: 1080, fps: 30, quality: 'high', ratio: [4, 5] },
+  { id: 'x', name: 'X / Twitter', short: 720, fps: 30, quality: 'high' },
+  { id: 'whatsapp', name: 'WhatsApp / message (léger)', short: 720, fps: 30, quality: 'medium' },
+  { id: 'archive', name: 'Archive qualité maximale', quality: 'custom', mbps: 80 },
+];
 type Range = 'all' | 'selection' | 'markers';
 type Phase =
   | { kind: 'setup' }
@@ -58,6 +70,8 @@ export function ExportDialog() {
   const [resOk, setResOk] = useState<Record<number, boolean>>({});
   const abort = useRef<AbortController | null>(null);
   const started = useRef(0);
+  const lastBlob = useRef<Blob | null>(null);
+  const chapters = youtubeChapters(project);
 
   const even = (n: number) => Math.max(2, Math.round(n / 2) * 2);
   const k = short / Math.min(project.width, project.height);
@@ -182,7 +196,12 @@ export function ExportDialog() {
       if (res.blob) {
         url = download(res.blob, fileName);
         size = res.blob.size;
-      } else if (saveHandle) size = (await saveHandle.getFile()).size;
+        lastBlob.current = res.blob;
+      } else if (saveHandle) {
+        const f = await saveHandle.getFile();
+        size = f.size;
+        lastBlob.current = f;
+      }
       setPhase({
         kind: 'done',
         url,
@@ -230,6 +249,26 @@ export function ExportDialog() {
             <Row label="Nom">
               <input className="text-input" value={name} onChange={(e) => setName(e.target.value)} />
             </Row>
+            {mode === 'video' && (
+              <Row label="Préréglage">
+                <select className="select" value="" onChange={(e) => {
+                  const pr = PRESETS.find((x) => x.id === e.target.value);
+                  if (!pr) return;
+                  if (pr.ratio && Math.abs(project.width / project.height - pr.ratio[0] / pr.ratio[1]) > 0.01) {
+                    toast(`Ce préréglage est pensé pour le format ${pr.ratio[0]}:${pr.ratio[1]} : change le format du projet (panneau de droite) pour un résultat sans bandes.`);
+                  }
+                  if (pr.short) setShort(Math.min(pr.short, 4320));
+                  if (pr.fps) setFps(pr.fps);
+                  setQuality(pr.quality);
+                  if (pr.mbps) setMbps(pr.mbps);
+                  setFormat('mp4');
+                  setCodec(pr.codec ?? 'auto');
+                }}>
+                  <option value="">Choisir…</option>
+                  {PRESETS.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
+                </select>
+              </Row>
+            )}
             {mode !== 'audio' && (
               <Row label="Résolution">
                 <select className="select" value={String(short)} onChange={(e) => setShort(parseInt(e.target.value, 10))}>
@@ -331,6 +370,14 @@ export function ExportDialog() {
               </a>
             )}
             {!phase.url && <p className="hint">Le fichier a été enregistré à l'emplacement choisi.</p>}
+            {chapters && (
+              <div className="chapters">
+                <span className="ctl-label">Chapitres YouTube (à coller dans la description)</span>
+                <textarea className="text-area" readOnly rows={Math.min(6, chapters.split('\n').length)} value={chapters} />
+                <button className="btn ghost" onClick={() => navigator.clipboard.writeText(chapters).then(() => toast('Chapitres copiés.'))}>Copier</button>
+              </div>
+            )}
+            {lastBlob.current && phase.info.includes('×') && <YoutubeUpload blob={lastBlob.current} title={name} description={chapters} />}
             <button className="btn ghost full" onClick={() => setPhase({ kind: 'setup' })}>
               Nouvel export
             </button>
@@ -345,6 +392,40 @@ export function ExportDialog() {
           </div>
         )}
       </div>
+    </div>
+  );
+}
+
+function YoutubeUpload({ blob, title, description }: { blob: Blob; title: string; description: string }) {
+  const [open, setOpen] = useState(false);
+  const [clientId, setCid] = useState(getClientId());
+  const [t, setT] = useState(title);
+  const [desc, setDesc] = useState(description);
+  const [privacy, setPrivacy] = useState<'private' | 'unlisted' | 'public'>('unlisted');
+  const [state, setState] = useState<{ kind: 'idle' } | { kind: 'up'; p: number } | { kind: 'done'; url: string } | { kind: 'err'; msg: string }>({ kind: 'idle' });
+  if (!open) return <button className="btn ghost full" onClick={() => setOpen(true)}>Publier directement sur YouTube…</button>;
+  return (
+    <div className="yt-box">
+      <strong>Publier sur YouTube</strong>
+      {!getClientId() && (
+        <p className="hint">Première fois : il faut un « ID client OAuth » Google (gratuit, 5 minutes). Le guide pas à pas est dans le README du projet, section « Envoi sur YouTube ».</p>
+      )}
+      <input className="text-input" placeholder="ID client Google (….apps.googleusercontent.com)" value={clientId} onChange={(e) => { setCid(e.target.value); setClientId(e.target.value); }} />
+      <input className="text-input" value={t} onChange={(e) => setT(e.target.value)} placeholder="Titre" />
+      <textarea className="text-area" rows={3} value={desc} onChange={(e) => setDesc(e.target.value)} placeholder="Description" />
+      <Segmented value={privacy} options={[{ value: 'private', label: 'Privée' }, { value: 'unlisted', label: 'Non répertoriée' }, { value: 'public', label: 'Publique' }]} onChange={setPrivacy} />
+      {state.kind === 'up' && <div className="progress"><div className="progress-bar" style={{ width: `${Math.round(state.p * 100)}%` }} /></div>}
+      {state.kind === 'done' && <a className="btn primary full" href={state.url} target="_blank" rel="noreferrer">Voir sur YouTube</a>}
+      {state.kind === 'err' && <p className="error-text">{state.msg}</p>}
+      <button className="btn primary full" disabled={!clientId || state.kind === 'up'} onClick={async () => {
+        setState({ kind: 'up', p: 0 });
+        try {
+          const url = await uploadToYoutube(blob, { title: t, description: desc, privacy, tags: [] }, (p) => setState({ kind: 'up', p }));
+          setState({ kind: 'done', url });
+        } catch (e) {
+          setState({ kind: 'err', msg: (e as Error).message });
+        }
+      }}>Envoyer</button>
     </div>
   );
 }

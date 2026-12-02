@@ -4,15 +4,19 @@
 import type { Clip, Project } from '../types';
 import { Compositor } from './compositor';
 import { FrameRenderer } from './frame';
-import { audioGain, projectDuration, sourceTime, trackWindows, type ClipWindow } from './timeline';
+import { audioGain, projectDuration, sourceTime, speedAt, trackWindows, type ClipWindow } from './timeline';
+import { buildChain, ensureWorklets, isNeutral, type Chain } from './audioChain';
 import { useEditor } from '../state/store';
 import { urlFor, useMedia } from '../media/registry';
+import { proxyUrl, useProxies } from '../media/proxy';
 
 interface MediaSlot {
   el: HTMLVideoElement | HTMLAudioElement;
   assetId: string;
   node: MediaElementAudioSourceNode | null;
   gain: GainNode | null;
+  chain: Chain | null;
+  chainKey: string;
   lastUse: number;
 }
 
@@ -26,6 +30,8 @@ class Player {
   private slots = new Map<string, MediaSlot>();
   private ctx: AudioContext | null = null;
   private master: GainNode | null = null;
+  private meters: AnalyserNode[] = [];
+  private worklets = false;
   private raf = 0;
   private dirty = true;
   private playStartWall = 0;
@@ -90,6 +96,18 @@ class Player {
       this.ctx = new Ctx({ latencyHint: 'interactive' });
       this.master = this.ctx.createGain();
       this.master.connect(this.ctx.destination);
+      const split = this.ctx.createChannelSplitter(2);
+      this.master.connect(split);
+      this.meters = [0, 1].map((i) => {
+        const a = this.ctx!.createAnalyser();
+        a.fftSize = 1024;
+        split.connect(a, i);
+        return a;
+      });
+      ensureWorklets(this.ctx).then((ok) => {
+        this.worklets = ok;
+        for (const sl of this.slots.values()) sl.chainKey = '';
+      });
     }
     if (this.ctx.state === 'suspended') this.ctx.resume();
     for (const s of this.slots.values()) this.connect(s);
@@ -101,7 +119,9 @@ class Player {
       s.node = this.ctx.createMediaElementSource(s.el);
       s.gain = this.ctx.createGain();
       s.gain.gain.value = 0;
-      s.node.connect(s.gain).connect(this.master!);
+      s.gain.connect(this.master!);
+      s.node.connect(s.gain);
+      s.chainKey = '';
     } catch {
       /* élément déjà connecté */
     }
@@ -143,7 +163,15 @@ class Player {
     useEditor.setState({ time: clamped });
   }
 
+  private proxyVersion = 0;
+
   private slotFor(c: Clip): MediaSlot | null {
+    const pv = useProxies.getState().version;
+    if (pv !== this.proxyVersion) {
+      // Bascule proxys / originaux : on recharge les éléments.
+      this.proxyVersion = pv;
+      for (const id of [...this.slots.keys()]) this.dropSlot(id);
+    }
     let s = this.slots.get(c.id);
     if (s && s.assetId !== c.assetId) {
       this.dropSlot(c.id);
@@ -151,7 +179,7 @@ class Player {
     }
     if (s) return s;
     if (!c.assetId) return null;
-    const url = urlFor(c.assetId);
+    const url = proxyUrl(c.assetId) ?? urlFor(c.assetId);
     if (!url) return null;
     const asset = useEditor.getState().project.assets.find((a) => a.id === c.assetId);
     const el = asset?.kind === 'audio' ? new Audio() : document.createElement('video');
@@ -163,7 +191,7 @@ class Player {
     el.src = url;
     el.addEventListener('seeked', () => (this.dirty = true));
     el.addEventListener('loadeddata', () => (this.dirty = true));
-    s = { el, assetId: c.assetId, node: null, gain: null, lastUse: performance.now() };
+    s = { el, assetId: c.assetId, node: null, gain: null, chain: null, chainKey: '', lastUse: performance.now() };
     this.slots.set(c.id, s);
     if (this.ctx) this.connect(s);
     return s;
@@ -177,7 +205,38 @@ class Player {
     s.el.load();
     s.node?.disconnect();
     s.gain?.disconnect();
+    s.chain?.dispose();
     this.slots.delete(id);
+  }
+
+  /** Reconstruit la chaîne d'effets audio d'un élément si ses réglages ont changé. */
+  private updateChain(s: MediaSlot, c: Clip) {
+    if (!this.ctx || !s.node || !s.gain) return;
+    const key = JSON.stringify(c.audioFx ?? null) + (this.worklets ? '1' : '0');
+    if (key === s.chainKey) return;
+    s.chainKey = key;
+    s.node.disconnect();
+    s.chain?.dispose();
+    s.chain = null;
+    if (isNeutral(c.audioFx)) {
+      s.node.connect(s.gain);
+      return;
+    }
+    s.chain = buildChain(this.ctx, c.audioFx, this.worklets);
+    s.node.connect(s.chain.input);
+    s.chain.output.connect(s.gain);
+  }
+
+  /** Niveaux sonores actuels (gauche, droite) en dBFS, pour le vumètre. */
+  levels(): [number, number] {
+    if (!this.meters.length || !useEditor.getState().playing) return [-90, -90];
+    return this.meters.map((a) => {
+      const buf = new Float32Array(a.fftSize);
+      a.getFloatTimeDomainData(buf);
+      let peak = 0;
+      for (const v of buf) peak = Math.max(peak, Math.abs(v));
+      return peak > 0 ? 20 * Math.log10(peak) : -90;
+    }) as [number, number];
   }
 
   /** Aligne chaque élément média sur la timeline. */
@@ -204,9 +263,15 @@ class Player {
       const inside = t >= w.from && t < w.to;
       const target = Math.max(0, sourceTime(c, inside ? t : Math.max(t, w.from)));
       const dur = isFinite(el.duration) ? el.duration : Infinity;
-      const rate = Math.min(16, Math.max(0.0625, c.speed));
-      if (el.playbackRate !== rate) el.playbackRate = rate;
-      if (playing && inside && !c.hold && target < dur - 0.01) {
+      this.updateChain(s, c);
+      const rate = Math.min(16, Math.max(0.0625, speedAt(c, t - c.start)));
+      if (Math.abs(el.playbackRate - rate) > 0.01) el.playbackRate = rate;
+      if (playing && inside && c.reverse) {
+        // Lecture à l'envers : on positionne l'image à chaque instant (aperçu moins fluide, export parfait).
+        if (!el.paused) el.pause();
+        if (s.gain) s.gain.gain.value = 0;
+        if (el.readyState >= 1 && !el.seeking && Math.abs(el.currentTime - Math.min(target, dur)) > 1 / p.fps) el.currentTime = Math.min(target, dur);
+      } else if (playing && inside && !c.hold && target < dur - 0.01) {
         if (el.paused) {
           el.currentTime = target;
           el.play().catch(() => undefined);

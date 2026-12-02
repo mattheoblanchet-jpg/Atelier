@@ -5,7 +5,7 @@ import { produce, type Draft } from 'immer';
 import type { Project } from '../types';
 import { makeProject } from './defaults';
 
-export type LeftTab = 'media' | 'audio' | 'text' | 'stickers' | 'effects' | 'filters' | 'transitions';
+export type LeftTab = 'media' | 'audio' | 'text' | 'stickers' | 'effects' | 'filters' | 'transitions' | 'templates';
 
 interface EditorState {
   project: Project;
@@ -23,6 +23,13 @@ interface EditorState {
   toast: { id: number; text: string; kind: 'info' | 'error' } | null;
   exportOpen: boolean;
   assistantOpen: boolean;
+  /** Choix du point à suivre dans l'aperçu (suivi de mouvement). */
+  trackPick: { clipId: string; followerId: string } | null;
+  shortcutsOpen: boolean;
+  /** Étape de la visite guidée (null = fermée). */
+  tourStep: number | null;
+  /** Tâche longue en cours (analyse IA…) affichée en bas de l'écran. */
+  job: { label: string; p: number } | null;
   /** Regroupement en cours : toutes les modifications forment une seule étape d'historique. */
   batch: { pushed: boolean } | null;
 }
@@ -42,6 +49,10 @@ export const useEditor = create<EditorState>(() => ({
   toast: null,
   exportOpen: false,
   assistantOpen: false,
+  trackPick: null,
+  shortcutsOpen: false,
+  tourStep: null,
+  job: null,
   batch: null,
 }));
 
@@ -122,3 +133,17 @@ export function toast(text: string, kind: 'info' | 'error' = 'info') {
 }
 
 export const select = (ids: string[]) => useEditor.setState({ selection: ids });
+
+/** Lance une tâche longue avec une barre de progression. */
+export async function runJob<T>(label: string, fn: (progress: (f: number) => void) => Promise<T>): Promise<T | undefined> {
+  useEditor.setState({ job: { label, p: 0 } });
+  try {
+    return await fn((f) => useEditor.setState({ job: { label, p: f } }));
+  } catch (e) {
+    console.error(e);
+    toast(`${label} : ${(e as Error).message || e}`, 'error');
+    return undefined;
+  } finally {
+    useEditor.setState({ job: null });
+  }
+}

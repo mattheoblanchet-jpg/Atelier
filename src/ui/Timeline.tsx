@@ -2,12 +2,13 @@
 
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
-  Copy, Eye, EyeOff, Flag, Lock, Magnet, Maximize, Plus, Scissors, Snowflake, Trash2, Unlink, Unlock, Volume2, VolumeX, X,
+  Copy, Eye, EyeOff, Flag, Group, Lock, Magnet, Maximize, Plus, Rows3, Scissors, Snowflake, Trash2, Ungroup, Unlink, Unlock, Volume2, VolumeX, X,
 } from 'lucide-react';
 import type { Asset, Clip, Project, Track } from '../types';
 import { endMerge, select, update, useEditor } from '../state/store';
 import {
-  addAssetClip, addMarker, addTrack, deleteClips, detachAudio, duplicateClips, freezeFrame, moveClips, removeMarker, removeTrack,
+  addAssetClip, addMarker, addTrack, deleteClips, detachAudio, duplicateClips, freezeFrame, groupClips, moveClips, removeMarker, removeTrack,
+  slipClip, toggleMagnetic, ungroupClips, unlinkClips, withLinked,
   splitAt, trackAccepts, trimClip, updateTrack,
 } from '../state/actions';
 import { clipEnd, fmtTime, projectDuration } from '../engine/timeline';
@@ -22,7 +23,9 @@ const trackHeight = (t: Track, isMain: boolean) => (t.kind === 'audio' ? 54 : is
 type Drag =
   | { mode: 'move'; ids: string[]; anchor: string; x0: number; orig: Record<string, { start: number; trackId: string }>; moved: boolean }
   | { mode: 'trim'; id: string; edge: 'start' | 'end'; key: string }
-  | { mode: 'scrub' };
+  | { mode: 'scrub' }
+  | { mode: 'slip'; id: string; x0: number; in0: number; key: string }
+  | { mode: 'marquee'; x0: number; y0: number; x1: number; y1: number; add: string[] };
 
 // ---------- Forme d'onde ----------
 
@@ -255,11 +258,15 @@ export function Timeline() {
       return;
     }
     if (!selection.includes(clip.id)) {
-      sel = [clip.id];
+      sel = withLinked(project, [clip.id]);
       select(sel);
     }
     if (track?.locked) return;
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    if (part === 'body' && e.altKey && (clip.type === 'video' || clip.type === 'audio')) {
+      setDrag({ mode: 'slip', id: clip.id, x0: e.clientX, in0: clip.inPoint, key: `slip-${clip.id}-${Date.now()}` });
+      return;
+    }
     if (part === 'body') {
       const ids = sel.filter((id) => {
         const c = project.clips.find((x) => x.id === id);
@@ -280,6 +287,28 @@ export function Timeline() {
     if (!drag) return;
     if (drag.mode === 'scrub') {
       player.seek(timeAt(e.clientX));
+      return;
+    }
+    if (drag.mode === 'slip') {
+      const c = project.clips.find((x) => x.id === drag.id);
+      if (!c) return;
+      const delta = -((e.clientX - drag.x0) / zoom) * c.speed;
+      slipClip(drag.id, drag.in0 + delta - c.inPoint, drag.key);
+      return;
+    }
+    if (drag.mode === 'marquee') {
+      const next = { ...drag, x1: e.clientX, y1: e.clientY };
+      setDrag(next);
+      const t0 = timeAt(Math.min(next.x0, next.x1));
+      const t1 = timeAt(Math.max(next.x0, next.x1));
+      const y0 = Math.min(next.y0, next.y1);
+      const y1 = Math.max(next.y0, next.y1);
+      const tracks = project.tracks.filter((t) => {
+        const r = lanes.current.get(t.id)?.getBoundingClientRect();
+        return r && r.bottom > y0 && r.top < y1;
+      }).map((t) => t.id);
+      const hits = project.clips.filter((c) => tracks.includes(c.trackId) && c.start < t1 && clipEnd(c) > t0).map((c) => c.id);
+      select([...new Set([...drag.add, ...hits])]);
       return;
     }
     if (drag.mode === 'trim') {
@@ -334,7 +363,10 @@ export function Timeline() {
     } else if (drag?.mode === 'move' && !drag.moved && selection.length > 1) {
       select([drag.anchor]);
     }
-    if (drag?.mode === 'trim') endMerge();
+    if (drag?.mode === 'trim' || drag?.mode === 'slip') endMerge();
+    if (drag?.mode === 'marquee' && Math.abs(drag.x1 - drag.x0) < 4 && Math.abs(drag.y1 - drag.y0) < 4) {
+      player.seek(timeAt(drag.x0));
+    }
     setDrag(null);
     setGhosts({});
     setSnapLine(null);
@@ -343,6 +375,12 @@ export function Timeline() {
   const onLaneDown = (e: React.PointerEvent) => {
     if (e.button !== 0) return;
     if (!e.shiftKey) select([]);
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    setDrag({ mode: 'marquee', x0: e.clientX, y0: e.clientY, x1: e.clientX, y1: e.clientY, add: e.shiftKey ? selection : [] });
+  };
+
+  const onRulerDown = (e: React.PointerEvent) => {
+    if (e.button !== 0) return;
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
     player.seek(timeAt(e.clientX));
     setDrag({ mode: 'scrub' });
@@ -438,6 +476,15 @@ export function Timeline() {
         <button className="tool" title="Ajouter un repère (M)" onClick={() => addMarker(useEditor.getState().time)}>
           <Flag size={16} />
         </button>
+        <button className={`tool ${project.magnetic ? 'active' : ''}`} title="Piste principale magnétique : les trous se referment tout seuls" onClick={toggleMagnetic}>
+          <Rows3 size={16} />
+        </button>
+        <button className="tool" title="Grouper la sélection (Ctrl/Cmd+G)" disabled={sel.length < 2} onClick={() => groupClips(selection)}>
+          <Group size={16} />
+        </button>
+        <button className="tool" title="Dégrouper / délier" disabled={!sel.some((c) => c.groupId || c.linkId)} onClick={() => { ungroupClips(selection); unlinkClips(selection); }}>
+          <Ungroup size={16} />
+        </button>
         <button
           className={`tool ${snapping ? 'active' : ''}`}
           title="Aimantation (N)"
@@ -481,7 +528,7 @@ export function Timeline() {
         <div className="tl-inner" style={{ width: HEADER_W + contentW }}>
           <div className="ruler-row" style={{ height: RULER_H }}>
             <div className="corner" style={{ width: HEADER_W }} />
-            <div className="ruler-lane" onPointerDown={onLaneDown}>
+            <div className="ruler-lane" onPointerDown={onRulerDown}>
               <Ruler zoom={zoom} scrollLeft={scroll.left} viewW={scroll.w} width={contentW} />
               {project.markers.map((m) => (
                 <div key={m.id} className="marker" style={{ left: m.t * zoom }} title={`${m.label} — double-clic pour supprimer`}
@@ -514,6 +561,7 @@ export function Timeline() {
             />
           ))}
           {snapLine !== null && <div className="snap-line" style={{ left: HEADER_W + snapLine * zoom }} />}
+          {drag?.mode === 'marquee' && (Math.abs(drag.x1 - drag.x0) > 3 || Math.abs(drag.y1 - drag.y0) > 3) && <Marquee d={drag} scroller={scroller} />}
           <Playhead zoom={zoom} scroller={scroller} />
         </div>
       </div>
@@ -608,4 +656,13 @@ function TrackRow(props: {
       </div>
     </div>
   );
+}
+
+function Marquee({ d, scroller }: { d: { x0: number; y0: number; x1: number; y1: number }; scroller: React.RefObject<HTMLDivElement | null> }) {
+  const el = scroller.current;
+  if (!el) return null;
+  const r = el.getBoundingClientRect();
+  const left = Math.min(d.x0, d.x1) - r.left + el.scrollLeft;
+  const top = Math.min(d.y0, d.y1) - r.top + el.scrollTop;
+  return <div className="marquee" style={{ left, top, width: Math.abs(d.x1 - d.x0), height: Math.abs(d.y1 - d.y0) }} />;
 }

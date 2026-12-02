@@ -2,7 +2,7 @@
 // les effets (flou, vignette, grain, netteté), l'incrustation (fond vert),
 // les LUT 3D, les modes de fusion et les transitions.
 
-import type { BlendMode } from '../types';
+import type { BlendMode, ColorParams, Wheel } from '../types';
 
 const VERT = `#version 300 es
 in vec2 a_pos;
@@ -42,6 +42,17 @@ uniform vec4 u_wipe;
 uniform float u_lutSize;
 uniform int u_useLut;
 uniform vec4 u_mask; // type, adoucissement, arrondi, inversé
+uniform int u_useWheels;
+uniform vec3 u_liftC;
+uniform vec3 u_gammaC;
+uniform vec3 u_gainC;
+uniform int u_useMatch;
+uniform vec3 u_matchGain;
+uniform vec3 u_matchOffset;
+uniform int u_useCurves;
+uniform sampler2D u_curves;
+uniform sampler2D u_seg;
+uniform vec3 u_segP; // actif, seuil, adoucissement
 uniform vec4 u_maskGeo; // x, y, largeur, hauteur
 uniform vec2 u_maskRot; // rotation (rad), rapport largeur/hauteur du calque
 
@@ -137,7 +148,13 @@ float hash(vec2 p) {
   return fract((p.x + p.y) * p.x);
 }
 
+float curveAt(float v, int ch) {
+  vec4 t = texture(u_curves, vec2(clamp(v, 0.0, 1.0) * (255.0 / 256.0) + 0.5 / 256.0, 0.5));
+  return ch == 0 ? t.r : (ch == 1 ? t.g : (ch == 2 ? t.b : t.a));
+}
+
 vec3 grade(vec3 c, vec2 uv) {
+  if (u_useMatch == 1) c = c * u_matchGain + u_matchOffset;
   c *= exp2(u_c1.x);
   c.r *= 1.0 + u_c2.x * 0.18;
   c.b *= 1.0 - u_c2.x * 0.18;
@@ -158,6 +175,14 @@ vec3 grade(vec3 c, vec2 uv) {
     c += (u_splitHigh - 0.5) * l * u_c3.z * 0.6;
   }
   c = c * (1.0 - 0.22 * u_c3.y) + 0.11 * u_c3.y;
+  if (u_useWheels == 1) {
+    c = c * u_gainC + u_liftC * (1.0 - c);
+    c = pow(max(c, vec3(0.0)), 1.0 / u_gammaC);
+  }
+  if (u_useCurves == 1) {
+    c = vec3(curveAt(c.r, 3), curveAt(c.g, 3), curveAt(c.b, 3));
+    c = vec3(curveAt(c.r, 0), curveAt(c.g, 1), curveAt(c.b, 2));
+  }
   if (u_useLut == 1) {
     vec3 lc = clamp(c, 0.0, 1.0);
     vec3 coord = lc * ((u_lutSize - 1.0) / u_lutSize) + 0.5 / u_lutSize;
@@ -185,6 +210,11 @@ void main() {
     vec3 n = unpremult(texture(u_tex, uv + vec2(d.x, 0.0))).rgb + unpremult(texture(u_tex, uv - vec2(d.x, 0.0))).rgb
            + unpremult(texture(u_tex, uv + vec2(0.0, d.y))).rgb + unpremult(texture(u_tex, uv - vec2(0.0, d.y))).rgb;
     c += (c - n * 0.25) * u_fx.w * 2.0;
+  }
+
+  if (u_segP.x > 0.5) {
+    float m = texture(u_seg, uv).r;
+    a *= smoothstep(u_segP.y - u_segP.z, u_segP.y + u_segP.z, m);
   }
 
   if (u_chroma.x > 0.5) {
@@ -237,6 +267,9 @@ export interface GradeUniforms {
   splitAmount: number;
   lutId: string | null;
   lutAmount: number;
+  wheels?: ColorParams['wheels'];
+  curves?: ColorParams['curves'];
+  match?: ColorParams['match'];
 }
 
 export interface DrawOp {
@@ -267,6 +300,8 @@ export interface DrawOp {
   wipe: { dir: [number, number]; progress: number } | null;
   bgBlur: boolean;
   mask?: MaskUniforms | null;
+  /** Détourage IA : masque de la personne. */
+  seg?: { tex: WebGLTexture; threshold: number; feather: number } | null;
   /** Passes d'effets appliquées à l'image du calque avant de l'assembler. */
   effects?: EffectPass[];
 }
@@ -359,6 +394,7 @@ export class Compositor {
       'u_matrix', 'u_tex', 'u_lut', 'u_srcFlipY', 'u_srcPremult', 'u_adjust', 'u_uvRect', 'u_flip', 'u_opacity',
       'u_c1', 'u_c2', 'u_c3', 'u_splitShadow', 'u_splitHigh', 'u_fx', 'u_texel', 'u_time', 'u_chroma', 'u_key',
       'u_dim', 'u_wipe', 'u_lutSize', 'u_useLut', 'u_mask', 'u_maskGeo', 'u_maskRot',
+      'u_seg', 'u_segP', 'u_useWheels', 'u_liftC', 'u_gammaC', 'u_gainC', 'u_useMatch', 'u_matchGain', 'u_matchOffset', 'u_useCurves', 'u_curves',
     ];
     for (const n of names) this.u[n] = gl.getUniformLocation(this.prog, n);
     this.vao = gl.createVertexArray()!;
@@ -409,6 +445,15 @@ export class Compositor {
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
   }
 
+  /** Masque en niveaux de gris (1 octet par pixel). */
+  uploadMask(tex: WebGLTexture, data: Uint8Array, w: number, h: number) {
+    const gl = this.gl;
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, w, h, 0, gl.RED, gl.UNSIGNED_BYTE, data);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+  }
+
   deleteTexture(tex: WebGLTexture) {
     this.gl.deleteTexture(tex);
   }
@@ -425,6 +470,35 @@ export class Compositor {
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
     gl.texImage3D(gl.TEXTURE_3D, 0, gl.RGB16F, size, size, size, 0, gl.RGB, gl.FLOAT, data);
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+    return t;
+  }
+
+  private curveTex = new Map<string, WebGLTexture>();
+  private dummy: WebGLTexture | null = null;
+
+  private dummyCurve() {
+    if (!this.dummy) this.dummy = this.createTexture();
+    return this.dummy;
+  }
+
+  /** Texture 256 x 1 : courbes R, G, B et luminosité (A). Null si les courbes sont neutres. */
+  private curveTexture(curves: ColorParams['curves']): WebGLTexture | null {
+    const all = [curves.r, curves.g, curves.b, curves.master];
+    const neutral = all.every((pts) => pts.length === 2 && pts[0][0] === 0 && pts[0][1] === 0 && pts[1][0] === 1 && pts[1][1] === 1);
+    if (neutral) return null;
+    const key = JSON.stringify(all);
+    let t = this.curveTex.get(key);
+    if (!t) {
+      const luts = all.map(curveLut);
+      const data = new Uint8Array(256 * 4);
+      for (let i = 0; i < 256; i++) for (let c = 0; c < 4; c++) data[i * 4 + c] = luts[c][i];
+      const gl = this.gl;
+      t = this.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, t);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 256, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, data);
+      if (this.curveTex.size > 64) this.curveTex.clear();
+      this.curveTex.set(key, t);
+    }
     return t;
   }
 
@@ -521,7 +595,7 @@ export class Compositor {
       srcFlipY?: boolean; srcPremult?: boolean; adjust?: boolean; opacity?: number;
       grade?: GradeUniforms; blur?: number; vignette?: number; grain?: number; sharpen?: number;
       chroma?: DrawOp['chroma']; dim?: number; dimColor?: [number, number, number];
-      wipe?: DrawOp['wipe']; mask?: MaskUniforms | null;
+      wipe?: DrawOp['wipe']; mask?: MaskUniforms | null; seg?: DrawOp['seg'];
     },
   ) {
     const gl = this.gl;
@@ -548,6 +622,31 @@ export class Compositor {
     gl.uniform4f(u.u_c1, g.exposure, g.contrast, g.saturation, g.vibrance);
     gl.uniform4f(u.u_c2, g.temperature, g.tint, g.highlights, g.shadows);
     gl.uniform4f(u.u_c3, (g.hue * Math.PI) / 180, g.fade, g.splitAmount, g.lutAmount);
+    const wh = g.wheels;
+    const hasWheels = !!wh && [wh.lift, wh.gamma, wh.gain].some((w) => w.x || w.y || w.l);
+    gl.uniform1i(u.u_useWheels, hasWheels ? 1 : 0);
+    if (hasWheels && wh) {
+      const v = (w: Wheel) => wheelRgb(w);
+      const L = v(wh.lift), G = v(wh.gamma), K = v(wh.gain);
+      gl.uniform3f(u.u_liftC, L[0] * 0.25, L[1] * 0.25, L[2] * 0.25);
+      gl.uniform3f(u.u_gammaC, Math.max(0.1, 1 + G[0] * 0.5), Math.max(0.1, 1 + G[1] * 0.5), Math.max(0.1, 1 + G[2] * 0.5));
+      gl.uniform3f(u.u_gainC, Math.max(0, 1 + K[0] * 0.5), Math.max(0, 1 + K[1] * 0.5), Math.max(0, 1 + K[2] * 0.5));
+    }
+    gl.uniform1i(u.u_useMatch, g.match ? 1 : 0);
+    if (g.match) {
+      gl.uniform3fv(u.u_matchGain, g.match.gain);
+      gl.uniform3fv(u.u_matchOffset, g.match.offset);
+    }
+    gl.activeTexture(gl.TEXTURE3);
+    gl.bindTexture(gl.TEXTURE_2D, opts.seg?.tex ?? this.dummyCurve());
+    gl.uniform1i(u.u_seg, 3);
+    gl.uniform3f(u.u_segP, opts.seg ? 1 : 0, opts.seg?.threshold ?? 0.5, Math.max(0.01, opts.seg?.feather ?? 0.1));
+    const curveTex = g.curves ? this.curveTexture(g.curves) : null;
+    gl.activeTexture(gl.TEXTURE2);
+    gl.bindTexture(gl.TEXTURE_2D, curveTex ?? this.dummyCurve());
+    gl.uniform1i(u.u_curves, 2);
+    gl.uniform1i(u.u_useCurves, curveTex ? 1 : 0);
+    gl.activeTexture(gl.TEXTURE0);
     gl.uniform3fv(u.u_splitShadow, hexToRgb(g.splitShadow));
     gl.uniform3fv(u.u_splitHigh, hexToRgb(g.splitHighlight));
     gl.uniform4f(u.u_fx, opts.blur ?? 0, opts.vignette ?? 0, opts.grain ?? 0, opts.sharpen ?? 0);
@@ -807,4 +906,64 @@ export class Compositor {
     this.programs.clear();
     gl.getExtension('WEBGL_lose_context')?.loseContext();
   }
+}
+
+/** Décalage de couleur (moyenne nulle) correspondant à la position sur une roue chromatique, plus la luminosité. */
+export function wheelRgb(w: Wheel): [number, number, number] {
+  const r = Math.min(1, Math.hypot(w.x, w.y));
+  const h = (Math.atan2(w.y, w.x) / (2 * Math.PI) + 1) % 1;
+  const k = (n: number) => {
+    const x = Math.abs(((h * 6 + n) % 6) - 3) - 1;
+    return Math.min(1, Math.max(0, x));
+  };
+  const rgb = [k(0), k(4), k(2)];
+  const mean = (rgb[0] + rgb[1] + rgb[2]) / 3;
+  return rgb.map((v) => (v - mean) * r * 0.8 + w.l) as [number, number, number];
+}
+
+/** Table 256 valeurs d'une courbe (interpolation monotone, sans dépassement). */
+export function curveLut(pts: [number, number][]): Uint8Array {
+  const p = [...pts].sort((a, b) => a[0] - b[0]);
+  if (p[0][0] > 0) p.unshift([0, p[0][1]]);
+  if (p[p.length - 1][0] < 1) p.push([1, p[p.length - 1][1]]);
+  const n = p.length;
+  const dx: number[] = [];
+  const m: number[] = [];
+  for (let i = 0; i < n - 1; i++) {
+    dx.push(Math.max(1e-6, p[i + 1][0] - p[i][0]));
+    m.push((p[i + 1][1] - p[i][1]) / dx[i]);
+  }
+  const t: number[] = [m[0]];
+  for (let i = 1; i < n - 1; i++) t.push(m[i - 1] * m[i] <= 0 ? 0 : (m[i - 1] + m[i]) / 2);
+  t.push(m[n - 2]);
+  for (let i = 0; i < n - 1; i++) {
+    if (m[i] === 0) {
+      t[i] = 0;
+      t[i + 1] = 0;
+      continue;
+    }
+    const a = t[i] / m[i];
+    const b = t[i + 1] / m[i];
+    const h = a * a + b * b;
+    if (h > 9) {
+      const k = 3 / Math.sqrt(h);
+      t[i] = k * a * m[i];
+      t[i + 1] = k * b * m[i];
+    }
+  }
+  const out = new Uint8Array(256);
+  let seg = 0;
+  for (let i = 0; i < 256; i++) {
+    const x = i / 255;
+    while (seg < n - 2 && x > p[seg + 1][0]) seg++;
+    const h = dx[seg];
+    const u = Math.min(1, Math.max(0, (x - p[seg][0]) / h));
+    const h00 = 2 * u ** 3 - 3 * u ** 2 + 1;
+    const h10 = u ** 3 - 2 * u ** 2 + u;
+    const h01 = -2 * u ** 3 + 3 * u ** 2;
+    const h11 = u ** 3 - u ** 2;
+    const y = h00 * p[seg][1] + h10 * h * t[seg] + h01 * p[seg + 1][1] + h11 * h * t[seg + 1];
+    out[i] = Math.round(Math.min(1, Math.max(0, y)) * 255);
+  }
+  return out;
 }

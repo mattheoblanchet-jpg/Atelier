@@ -1,5 +1,6 @@
 import type {
   Asset,
+  AudioFx,
   Clip,
   ClipAnim,
   ClipType,
@@ -31,6 +32,9 @@ export const defaultColor = (): ColorParams => ({
   splitAmount: 0,
   lutId: null,
   lutAmount: 1,
+  wheels: { lift: { x: 0, y: 0, l: 0 }, gamma: { x: 0, y: 0, l: 0 }, gain: { x: 0, y: 0, l: 0 } },
+  curves: { master: [[0, 0], [1, 1]], r: [[0, 0], [1, 1]], g: [[0, 0], [1, 1]], b: [[0, 0], [1, 1]] },
+  match: null,
 });
 
 export const defaultEffects = (): EffectParams => ({ blur: 0, vignette: 0, grain: 0, sharpen: 0 });
@@ -105,8 +109,20 @@ export function makeClip(type: ClipType, trackId: string, start: number, duratio
     keyframes: {},
     text: type === 'text' ? defaultText() : null,
     hold: false,
+    audioFx: defaultAudioFx(),
+    speedCurve: null,
+    speedCurveName: null,
+    reverse: false,
+    linkId: null,
+    groupId: null,
+    segment: { enabled: false, threshold: 0.5, feather: 0.15 },
+    motion: null,
   };
 }
+
+export const defaultAudioFx = (): AudioFx => ({
+  eqLow: 0, eqMid: 0, eqHigh: 0, denoise: 0, voice: false, compressor: 0, pitch: 0, echo: 0, reverb: 0,
+});
 
 export const defaultMask = (): Mask => ({
   type: 'none',
@@ -142,6 +158,14 @@ export function upgradeClip(c: Clip): Clip {
     color: { ...defaultColor(), ...c.color },
     effects: { ...defaultEffects(), ...c.effects },
     hold: c.hold ?? false,
+    audioFx: { ...defaultAudioFx(), ...(c.audioFx ?? {}) },
+    speedCurve: c.speedCurve ?? null,
+    speedCurveName: c.speedCurveName ?? null,
+    reverse: c.reverse ?? false,
+    linkId: c.linkId ?? null,
+    groupId: c.groupId ?? null,
+    segment: c.segment ?? { enabled: false, threshold: 0.5, feather: 0.15 },
+    motion: c.motion ?? null,
   };
 }
 

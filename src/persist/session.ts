@@ -19,6 +19,7 @@ import {
 } from './db';
 import { player } from '../engine/player';
 import { registerFontFile } from '../media/fonts';
+import { restoreProxy } from '../media/proxy';
 
 const pendingHandles = new Map<string, FileSystemFileHandle>();
 
@@ -34,6 +35,7 @@ async function restoreMedia(p: Project) {
       if (file) {
         registerFile(a.id, file);
         if (a.kind === 'font') await registerFontFile(a.name, file).catch(() => undefined);
+        if (a.kind === 'video') restoreProxy(a.id);
         if (!meta?.peaks && (a.kind === 'audio' || (a.kind === 'video' && a.hasAudio))) computePeaks(a.id, file);
       } else if (needsPermission) {
         pendingHandles.set(a.id, needsPermission);

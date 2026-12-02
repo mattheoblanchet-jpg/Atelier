@@ -14,7 +14,54 @@ export function projectDuration(p: Project): number {
   return d;
 }
 
-export const sourceTime = (c: Clip, t: number) => (c.hold ? c.inPoint : c.inPoint + (t - c.start) * c.speed);
+/** Vitesse instantanée à l'instant local lt (courbe de vitesse ou vitesse constante). */
+export function speedAt(c: Clip, lt: number): number {
+  const pts = c.speedCurve;
+  if (!pts || pts.length < 2) return c.speed;
+  const x = Math.min(1, Math.max(0, lt / Math.max(1e-6, c.duration)));
+  for (let i = 0; i < pts.length - 1; i++) {
+    const a = pts[i];
+    const b = pts[i + 1];
+    if (x >= a.x && x <= b.x) return a.v + ((b.v - a.v) * (x - a.x)) / Math.max(1e-6, b.x - a.x);
+  }
+  return pts[pts.length - 1].v;
+}
+
+/** Secondes de média source consommées entre le début du clip et l'instant local lt. */
+export function sourceOffset(c: Clip, lt: number): number {
+  const pts = c.speedCurve;
+  if (!pts || pts.length < 2) return lt * c.speed;
+  const D = Math.max(1e-6, c.duration);
+  if (lt <= 0) return lt * pts[0].v;
+  if (lt >= D) return sourceOffset(c, D - 1e-9) + (lt - D) * pts[pts.length - 1].v;
+  const x = lt / D;
+  let acc = 0;
+  for (let i = 0; i < pts.length - 1; i++) {
+    const a = pts[i];
+    const b = pts[i + 1];
+    if (x <= a.x) break;
+    const x1 = Math.min(x, b.x);
+    const vb = a.v + ((b.v - a.v) * (x1 - a.x)) / Math.max(1e-6, b.x - a.x);
+    acc += ((a.v + vb) / 2) * (x1 - a.x);
+  }
+  return acc * D;
+}
+
+/** Durée de média source couverte par le clip entier. */
+export const sourceSpan = (c: Clip) => (c.hold ? 0 : sourceOffset(c, c.duration));
+
+/** Vitesse moyenne d'une courbe (pour recalculer la durée d'un clip). */
+export function curveAverage(pts: { x: number; v: number }[]): number {
+  let acc = 0;
+  for (let i = 0; i < pts.length - 1; i++) acc += ((pts[i].v + pts[i + 1].v) / 2) * (pts[i + 1].x - pts[i].x);
+  return Math.max(0.01, acc);
+}
+
+export const sourceTime = (c: Clip, t: number) => {
+  if (c.hold) return c.inPoint;
+  const off = sourceOffset(c, t - c.start);
+  return c.reverse ? c.inPoint + sourceSpan(c) - off : c.inPoint + off;
+};
 
 export const isGLTransition = (t: TransitionType | undefined | null): t is `gl:${string}` => !!t && t.startsWith('gl:');
 
@@ -39,9 +86,10 @@ export function baseValue(c: Clip, prop: AnimProp): number {
   return prop === 'volume' ? c.volume : c.transform[prop];
 }
 
-export function getProp(c: Clip, prop: AnimProp, localT: number): number {
+export function getProp(c: Clip, prop: AnimProp | string, localT: number): number {
+  if (!CORE.has(prop)) return getAnimated(c, prop, localT);
   const kfs = c.keyframes[prop];
-  if (!kfs || kfs.length === 0) return baseValue(c, prop);
+  if (!kfs || kfs.length === 0) return baseValue(c, prop as AnimProp);
   if (localT <= kfs[0].t) return kfs[0].v;
   const last = kfs[kfs.length - 1];
   if (localT >= last.t) return last.v;
@@ -58,8 +106,69 @@ export function getProp(c: Clip, prop: AnimProp, localT: number): number {
   return last.v;
 }
 
-export function keyframeAt(c: Clip, prop: AnimProp, localT: number, tol = 1 / 60) {
+export function keyframeAt(c: Clip, prop: string, localT: number, tol = 1 / 60) {
   return (c.keyframes[prop] ?? []).findIndex((k) => Math.abs(k.t - localT) <= tol);
+}
+
+// ---------- Images clés sur n'importe quel réglage (« color.exposure », « mask.x », « fx.<id>.<param> ») ----------
+
+const CORE = new Set(['x', 'y', 'scale', 'rotation', 'opacity', 'volume']);
+
+export function getBase(c: Clip, path: string): number {
+  if (CORE.has(path)) return baseValue(c, path as AnimProp);
+  const [head, a, b] = path.split('.');
+  if (head === 'color') return Number((c.color as unknown as Record<string, unknown>)[a] ?? 0);
+  if (head === 'effects') return Number((c.effects as unknown as Record<string, number>)[a] ?? 0);
+  if (head === 'mask') return Number((c.mask as unknown as Record<string, unknown>)[a] ?? 0);
+  if (head === 'fx') return Number(c.fx.find((e) => e.id === a)?.params[b] ?? 0);
+  return 0;
+}
+
+export function setBase(c: Clip, path: string, v: number) {
+  if (CORE.has(path)) {
+    if (path === 'volume') c.volume = v;
+    else c.transform[path as Exclude<AnimProp, 'volume'>] = v;
+    return;
+  }
+  const [head, a, b] = path.split('.');
+  if (head === 'color') (c.color as unknown as Record<string, number>)[a] = v;
+  else if (head === 'effects') (c.effects as unknown as Record<string, number>)[a] = v;
+  else if (head === 'mask') (c.mask as unknown as Record<string, number>)[a] = v;
+  else if (head === 'fx') {
+    const e = c.fx.find((x) => x.id === a);
+    if (e) e.params[b] = v;
+  }
+}
+
+function interp(kfs: { t: number; v: number; ease: string }[], lt: number): number {
+  if (lt <= kfs[0].t) return kfs[0].v;
+  const last = kfs[kfs.length - 1];
+  if (lt >= last.t) return last.v;
+  for (let i = 0; i < kfs.length - 1; i++) {
+    const a = kfs[i];
+    const b = kfs[i + 1];
+    if (lt >= a.t && lt < b.t) {
+      if (a.ease === 'hold') return a.v;
+      let u = (lt - a.t) / Math.max(1e-6, b.t - a.t);
+      if (a.ease === 'ease') u = u * u * (3 - 2 * u);
+      return a.v + (b.v - a.v) * u;
+    }
+  }
+  return last.v;
+}
+
+export function getAnimated(c: Clip, path: string, lt: number): number {
+  const kfs = c.keyframes[path];
+  return kfs && kfs.length ? interp(kfs, lt) : getBase(c, path);
+}
+
+/** Copie du clip avec les réglages animés (couleur, masque, effets) évalués à l'instant local lt. */
+export function animateClip(c: Clip, lt: number): Clip {
+  const paths = Object.keys(c.keyframes).filter((k) => k.includes('.') && c.keyframes[k]?.length);
+  if (!paths.length) return c;
+  const out: Clip = { ...c, color: { ...c.color }, effects: { ...c.effects }, mask: { ...c.mask }, fx: c.fx.map((e) => ({ ...e, params: { ...e.params } })) };
+  for (const p of paths) setBase(out, p, interp(c.keyframes[p]!, lt));
+  return out;
 }
 
 // ---------- Effets de calque ----------

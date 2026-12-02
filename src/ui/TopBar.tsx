@@ -1,7 +1,9 @@
 // Barre du haut : projets, annuler/rétablir, format, export.
 
 import { useEffect, useState } from 'react';
-import { ChevronDown, Download, FolderOpen, Plus, Redo2, Sparkles, Trash2, Undo2 } from 'lucide-react';
+import { ChevronDown, CircleHelp, Download, FolderInput, FolderOpen, Keyboard, Link2, Plus, Redo2, Save, Sparkles, Trash2, Undo2 } from 'lucide-react';
+import { exportProjectFile, importProjectFile, relinkByName } from '../persist/projectFile';
+import { runJob, toast } from '../state/store';
 import { redo, undo, update, useEditor, endMerge } from '../state/store';
 import { listProjects, type ProjectSummary } from '../persist/db';
 import { newProject, openProject, removeProject, saveNow } from '../persist/session';
@@ -42,6 +44,18 @@ export function TopBar() {
               <button className="menu-item primary" onClick={() => { setMenu(false); newProject(); }}>
                 <Plus size={15} /> Nouveau projet
               </button>
+              <button className="menu-item" onClick={() => { setMenu(false); saveFileDialog(true); }}>
+                <Save size={15} /> Enregistrer en fichier, avec les médias (.atelier)
+              </button>
+              <button className="menu-item" onClick={() => { setMenu(false); saveFileDialog(false); }}>
+                <Save size={15} /> Enregistrer en fichier léger, sans les médias
+              </button>
+              <button className="menu-item" onClick={() => { setMenu(false); openFileDialog(); }}>
+                <FolderInput size={15} /> Ouvrir un fichier .atelier
+              </button>
+              <button className="menu-item" onClick={() => { setMenu(false); relinkDialog(); }}>
+                <Link2 size={15} /> Retrouver mes médias manquants
+              </button>
               <div className="menu-sep" />
               {projects.map((p) => (
                 <div key={p.id} className={`menu-project ${p.id === pid ? 'current' : ''}`} onClick={() => { setMenu(false); openProject(p.id); }}>
@@ -80,6 +94,12 @@ export function TopBar() {
       <span className="chip static" title="Format du projet (modifiable dans le panneau de droite quand rien n'est sélectionné)">
         {ratio?.id ?? `${w}×${h}`} · {Math.min(w, h)}p
       </span>
+      <button className="icon-btn" title="Raccourcis clavier" onClick={() => useEditor.setState({ shortcutsOpen: true })}>
+        <Keyboard size={17} />
+      </button>
+      <button className="icon-btn" title="Visite guidée" onClick={() => useEditor.setState({ tourStep: 0 })}>
+        <CircleHelp size={17} />
+      </button>
       <button className="icon-btn" title="Annuler (Ctrl/Cmd+Z)" disabled={!canUndo} onClick={undo}>
         <Undo2 size={18} />
       </button>
@@ -94,4 +114,37 @@ export function TopBar() {
       </button>
     </header>
   );
+}
+
+async function saveFileDialog(withMedia: boolean) {
+  const p = useEditor.getState().project;
+  const blob = await runJob(withMedia ? 'Préparation du fichier projet' : 'Fichier projet', (pr) => exportProjectFile(withMedia, pr));
+  if (!blob) return;
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `${(p.name || 'projet').replace(/[\\/:*?"<>|]+/g, '-')}.atelier`;
+  a.click();
+  toast('Fichier projet enregistré dans tes téléchargements.');
+}
+
+function openFileDialog() {
+  const input = document.createElement('input');
+  input.type = 'file';
+  input.accept = '.atelier,.zip';
+  input.onchange = () => {
+    const f = input.files?.[0];
+    if (f) runJob('Ouverture du projet', () => importProjectFile(f));
+  };
+  input.click();
+}
+
+function relinkDialog() {
+  const input = document.createElement('input');
+  input.type = 'file';
+  input.multiple = true;
+  input.onchange = async () => {
+    const n = await relinkByName(Array.from(input.files ?? []));
+    toast(n ? `${n} média(s) retrouvé(s).` : 'Aucun fichier ne correspond aux médias manquants (même nom attendu).', n ? 'info' : 'error');
+  };
+  input.click();
 }

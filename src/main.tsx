@@ -11,10 +11,17 @@ import * as gltransitions from './engine/gltransitions';
 import * as compositor from './engine/compositor';
 import * as aiTools from './ai/tools';
 import * as assistant from './ai/assistant';
+import * as projectFile from './persist/projectFile';
+import * as motion from './ai/motion';
+import * as templates from './state/templates';
+import * as proxy from './media/proxy';
+import * as transcribe from './ai/transcribe';
+import * as sfx from './media/sfx';
+import * as music from './media/music';
 
 createRoot(document.getElementById('root')!).render(<App />);
 
 // Outils de diagnostic accessibles depuis la console du navigateur avec ?debug dans l'adresse.
 if (import.meta.env.DEV || new URLSearchParams(location.search).has('debug')) {
-  (window as unknown as Record<string, unknown>).atelier = { store, actions, session, exporter, player, effects, gltransitions, compositor, aiTools, assistant };
+  (window as unknown as Record<string, unknown>).atelier = { store, actions, session, exporter, player, effects, gltransitions, compositor, aiTools, assistant, projectFile, motion, templates, proxy, transcribe, sfx, music };
 }

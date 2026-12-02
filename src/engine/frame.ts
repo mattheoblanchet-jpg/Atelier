@@ -3,9 +3,10 @@
 
 import type { Clip, MaskType, Project } from '../types';
 import { Compositor, type DrawItem, type DrawOp, type EffectPass, type TexInfo } from './compositor';
-import { buildFrame, getProp, type Layer } from './timeline';
+import { animateClip, buildFrame, getProp, type Layer } from './timeline';
 import { renderText } from './text';
 import { getBitmapSync, getLutSync } from '../media/registry';
+import { personMask } from '../ai/vision';
 import { EFFECTS_BY_ID, effectShader } from './effects';
 import { getTransitionSync, transitionParams, transitionShader } from './gltransitions';
 
@@ -61,6 +62,7 @@ export class FrameRenderer {
       this.comp.upload(t.tex, f.source);
       t.w = f.w;
       t.h = f.h;
+      if (c.segment?.enabled) this.updateMask('g:' + c.id, f.source);
       return t;
     }
     if (c.type === 'image' && c.assetId) {
@@ -71,6 +73,10 @@ export class FrameRenderer {
         this.comp.upload(t.tex, bm);
         t.w = bm.width;
         t.h = bm.height;
+      }
+      if (c.segment?.enabled && !this.masks.has('g:' + c.assetId)) {
+        const bm = getBitmapSync(c.assetId);
+        if (bm) this.updateMask('g:' + c.assetId, bm);
       }
       return t;
     }
@@ -89,6 +95,26 @@ export class FrameRenderer {
     return null;
   }
 
+  private masks = new Set<string>();
+
+  /** Calcule le masque de détourage (personne) de l'image source et l'envoie au GPU. */
+  private updateMask(key: string, source: TexImageSource) {
+    const m = personMask(source);
+    if (!m) return;
+    const t = this.texFor(key);
+    this.comp.uploadMask(t.tex, m.data, m.w, m.h);
+    t.w = m.w;
+    t.h = m.h;
+    this.masks.add(key);
+  }
+
+  private maskFor(c: Clip): DrawOp['seg'] {
+    if (!c.segment?.enabled) return null;
+    const key = c.type === 'image' ? 'g:' + c.assetId : 'g:' + c.id;
+    const t = this.tex.get(key);
+    return t && this.masks.has(key) ? { tex: t.tex, threshold: c.segment.threshold, feather: c.segment.feather } : null;
+  }
+
   private ensureLut(c: Clip) {
     const id = c.color.lutId;
     if (!id || this.comp.hasLut(id)) return;
@@ -97,10 +123,19 @@ export class FrameRenderer {
   }
 
   /** Construit l'opération de dessin d'un calque (null s'il n'y a rien à dessiner). */
-  private opFor(layer: Layer, videoFrame: (l: Layer) => VideoFrameSource | 'keep'): DrawOp | null {
+  private opFor(inputLayer: Layer, videoFrame: (l: Layer) => VideoFrameSource | 'keep'): DrawOp | null {
     const W = this.comp.canvas.width;
     const H = this.comp.canvas.height;
-    const c = layer.clip;
+    // Réglages animés par images clés (couleur, masque, effets) évalués à cet instant.
+    let layer = inputLayer;
+    const c = animateClip(layer.clip, Math.min(Math.max(layer.localT, 0), layer.clip.duration));
+    if (c.motion) {
+      // Stabilisation : compense le mouvement de caméra mesuré.
+      const i = Math.min(c.motion.dx.length - 1, Math.max(0, Math.round(layer.localT * c.motion.fps)));
+      const mdx = c.motion.dx[i] ?? 0;
+      const mdy = c.motion.dy[i] ?? 0;
+      layer = { ...layer, fx: { ...layer.fx, dx: layer.fx.dx - mdx * c.motion.zoom, dy: layer.fx.dy - mdy * c.motion.zoom, scale: layer.fx.scale * c.motion.zoom } };
+    }
     const fx = layer.fx;
     this.ensureLut(c);
     const lt = Math.min(Math.max(layer.localT, 0), c.duration);
@@ -168,6 +203,7 @@ export class FrameRenderer {
       flipH: c.transform.flipH,
       flipV: c.transform.flipV,
       bgBlur: c.bgBlur && c.type !== 'text',
+      seg: this.maskFor(c),
       mask:
         m && m.type !== 'none'
           ? { type: MASK_IDS[m.type], x: m.x, y: m.y, w: m.w, h: m.h, rotation: (m.rotation * Math.PI) / 180, feather: m.feather, roundness: m.roundness, invert: m.invert }

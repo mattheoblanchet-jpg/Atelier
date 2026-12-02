@@ -2,10 +2,12 @@
 
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ChevronFirst, ChevronLast, Maximize2, Pause, Play, StepBack, StepForward } from 'lucide-react';
-import { useEditor, endMerge } from '../state/store';
+import { runJob, useEditor, endMerge } from '../state/store';
+import { screenToSource, trackPoint } from '../ai/motion';
 import { player } from '../engine/player';
 import { fmtTime, getProp, projectDuration } from '../engine/timeline';
 import { setAnimProp } from '../state/actions';
+import { Scopes } from './Scopes';
 
 export function Preview() {
   const wrap = useRef<HTMLDivElement>(null);
@@ -15,6 +17,7 @@ export function Preview() {
   const selection = useEditor((s) => s.selection);
   const [box, setBox] = useState({ w: 640, h: 360 });
   const [quality, setQuality] = useState<'full' | 'half'>('full');
+  const [scopes, setScopes] = useState(false);
   const drag = useRef<{ x0: number; y0: number; key: string; orig: Record<string, { x: number; y: number }> } | null>(null);
 
   useEffect(() => {
@@ -49,7 +52,20 @@ export function Preview() {
 
   const movable = project.clips.filter((c) => selection.includes(c.id) && c.type !== 'audio' && c.type !== 'adjust');
 
+  const trackPick = useEditor((s) => s.trackPick);
+
   const onDown = (e: React.PointerEvent) => {
+    if (trackPick) {
+      const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+      const s = useEditor.getState();
+      const c = s.project.clips.find((x) => x.id === trackPick.clipId);
+      useEditor.setState({ trackPick: null });
+      if (!c) return;
+      const pt = screenToSource(s.project, c, (e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height);
+      const from = Math.max(0, s.time - c.start);
+      runJob('Suivi de mouvement', (pr) => trackPoint(c.id, pt, from, trackPick.followerId, pr));
+      return;
+    }
     if (!movable.length) return;
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
     const t = useEditor.getState().time;
@@ -97,7 +113,7 @@ export function Preview() {
         <div className="canvas-frame" style={{ width: box.w, height: box.h }}>
           <canvas
             ref={canvas}
-            style={{ width: box.w, height: box.h, cursor: movable.length ? 'move' : 'default' }}
+            style={{ width: box.w, height: box.h, cursor: trackPick ? 'crosshair' : movable.length ? 'move' : 'default' }}
             onPointerDown={onDown}
             onPointerMove={onMove}
             onPointerUp={onUp}
@@ -106,6 +122,8 @@ export function Preview() {
             onDoubleClick={() => canvas.current?.requestFullscreen?.()}
           />
           {player.error && <div className="preview-error">{player.error}</div>}
+          {scopes && <Scopes source={() => canvas.current} onClose={() => setScopes(false)} />}
+          {trackPick && <div className="pick-hint">Clique sur l'objet à suivre · <button className="btn ghost" onClick={() => useEditor.setState({ trackPick: null })}>Annuler</button></div>}
           {!project.clips.length && (
             <div className="preview-empty">
               <strong>Glisse tes vidéos ici</strong>
@@ -137,6 +155,10 @@ export function Preview() {
           </button>
         </div>
         <div className="transport-right">
+          <VuMeter />
+          <button className={`chip ${scopes ? 'active' : ''}`} title="Mesures de l'image (forme d'onde, histogramme, vecteurscope)" onClick={() => setScopes(!scopes)}>
+            Scopes
+          </button>
           <button
             className="chip"
             title="Qualité de l'aperçu (n'affecte pas l'export)"
@@ -156,4 +178,34 @@ export function Preview() {
 function TimeCode({ fps }: { fps: number }) {
   const t = useEditor((s) => s.time);
   return <span className="timecode">{fmtTime(t, fps, true)}</span>;
+}
+
+function VuMeter() {
+  const playing = useEditor((s) => s.playing);
+  const l = useRef<HTMLSpanElement>(null);
+  const r = useRef<HTMLSpanElement>(null);
+  useEffect(() => {
+    let raf = 0;
+    const hold = [-90, -90];
+    const loop = () => {
+      const lv = player.levels();
+      [l, r].forEach((ref, i) => {
+        hold[i] = Math.max(lv[i], hold[i] - 1.2);
+        const pctW = Math.max(0, Math.min(100, ((hold[i] + 60) / 60) * 100));
+        if (ref.current) {
+          ref.current.style.width = pctW + '%';
+          ref.current.style.backgroundSize = `${(100 / Math.max(pctW, 1)) * 60}px 100%`;
+        }
+      });
+      raf = requestAnimationFrame(loop);
+    };
+    loop();
+    return () => cancelAnimationFrame(raf);
+  }, [playing]);
+  return (
+    <div className="vu" title="Niveau sonore (gauche / droite). Rouge = trop fort.">
+      <div className="vu-bar"><span ref={l} /></div>
+      <div className="vu-bar"><span ref={r} /></div>
+    </div>
+  );
 }

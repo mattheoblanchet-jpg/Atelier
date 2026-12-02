@@ -5,8 +5,9 @@ import type Anthropic from '@anthropic-ai/sdk';
 import type { AnimProp, AnimType, Clip, LoopType, MaskType, TransitionType } from '../types';
 import { endMerge, redo, undo, update, useEditor } from '../state/store';
 import {
-  addAssetClip, addEffect, addTextClip, applyFilter, deleteClips, detachAudio, freezeFrame, markBeats, moveClips,
-  removeEffect, removeSilences, setSpeed, setTransition, splitAt, trimClip, updateClips,
+  addAssetClip, addEffect, addTextClip, applyFilter, deleteClips, detachAudio, duckMusic, freezeFrame, groupClips, markBeats,
+  matchColor, moveClips, normalizeClips, removeEffect, removeSilences, setReverse, setSpeed, setSpeedCurve, setTransition, splitAt,
+  SPEED_CURVES, trimClip, ungroupClips, updateClips,
 } from '../state/actions';
 import { clipEnd, getProp, projectDuration } from '../engine/timeline';
 import { player } from '../engine/player';
@@ -246,6 +247,66 @@ export const TOOLS: Tool[] = [
     input_schema: S('', { action: { type: 'string', enum: ['undo', 'redo'] } }, ['action']),
   },
   {
+    name: 'generate_subtitles',
+    description: "Crée les sous-titres automatiquement (reconnaissance vocale sur l'ordinateur) à partir des clips indiqués (ceux qui contiennent la voix, pas la musique). Le premier lancement télécharge un modèle (≈ 80 Mo).",
+    input_schema: S('', { clip_ids: ID_LIST, language: { type: 'string', enum: ['french', 'english', 'spanish', 'german', 'italian', 'portuguese', 'auto'] }, style: { type: 'string', enum: ['classic', 'tiktok', 'box', 'karaoke', 'minimal', 'bold'] } }, ['clip_ids']),
+  },
+  {
+    name: 'duck_music',
+    description: 'Baisse automatiquement le volume des clips de musique indiqués pendant que quelqu’un parle dans les autres clips.',
+    input_schema: S('', { music_clip_ids: ID_LIST, depth_db: { type: 'number', description: 'Atténuation en dB (12 par défaut).' } }, ['music_clip_ids']),
+  },
+  {
+    name: 'normalize_audio',
+    description: 'Harmonise le volume des clips (niveau moyen proche de la norme YouTube).',
+    input_schema: S('', { clip_ids: ID_LIST }, ['clip_ids']),
+  },
+  {
+    name: 'set_audio_effects',
+    description: 'Traitement du son de clips : voice (voix claire), denoise 0..1, eq_low/eq_mid/eq_high en dB (-12..12), compressor 0..1, pitch en demi-tons (-12..12), echo 0..1, reverb 0..1.',
+    input_schema: S('', { clip_ids: ID_LIST, voice: { type: 'boolean' }, denoise: { type: 'number' }, eq_low: { type: 'number' }, eq_mid: { type: 'number' }, eq_high: { type: 'number' }, compressor: { type: 'number' }, pitch: { type: 'number' }, echo: { type: 'number' }, reverb: { type: 'number' } }, ['clip_ids']),
+  },
+  {
+    name: 'set_speed_ramp',
+    description: "Applique une rampe de vitesse prédéfinie (hero, montage, bullet, jump, flash-in, flash-out, pulse, dramatic), 'none' pour revenir à vitesse constante. Et/ou lecture à l'envers (reverse).",
+    input_schema: S('', { clip_ids: ID_LIST, ramp: { type: 'string' }, reverse: { type: 'boolean' } }, ['clip_ids']),
+  },
+  {
+    name: 'apply_template',
+    description: 'Applique un modèle de montage complet : intro, outro, travel (voyage), vlog, tiktok, cinema, retro.',
+    input_schema: S('', { template_id: { type: 'string', enum: ['intro', 'outro', 'travel', 'vlog', 'tiktok', 'cinema', 'retro'] } }, ['template_id']),
+  },
+  {
+    name: 'add_sound_effect',
+    description: "Ajoute un bruitage généré à un instant : whoosh, swoosh, reverse-whoosh, riser, downlifter, impact, boom, punch, pop, click, ding, notification, success, fail, error, coin, laser, jump, magic, heartbeat, shutter, typewriter, scratch, glitch, wind.",
+    input_schema: S('', { sfx_id: { type: 'string' }, time: { type: 'number' } }, ['sfx_id', 'time']),
+  },
+  {
+    name: 'generate_music',
+    description: 'Compose une musique de fond libre de droits et la place au début : lofi, pop, chill, cinematic, electro, acoustic, trap.',
+    input_schema: S('', { style: { type: 'string', enum: ['lofi', 'pop', 'chill', 'cinematic', 'electro', 'acoustic', 'trap'] }, duration: { type: 'number' }, volume: { type: 'number' } }, ['style']),
+  },
+  {
+    name: 'video_ai',
+    description: "Outils d'image : 'stabilize' (stabilisation), 'reframe' (recadrage automatique sur le visage), 'remove_background' (détourage de la personne sans fond vert, enabled true/false).",
+    input_schema: S('', { clip_id: { type: 'string' }, action: { type: 'string', enum: ['stabilize', 'reframe', 'remove_background'] }, enabled: { type: 'boolean' } }, ['clip_id', 'action']),
+  },
+  {
+    name: 'match_color',
+    description: 'Harmonise les couleurs de clips avec un plan de référence.',
+    input_schema: S('', { clip_ids: ID_LIST, reference_clip_id: { type: 'string' } }, ['clip_ids', 'reference_clip_id']),
+  },
+  {
+    name: 'add_marker',
+    description: 'Ajoute un repère nommé (sert aussi de chapitre YouTube).',
+    input_schema: S('', { time: { type: 'number' }, label: { type: 'string' } }, ['time']),
+  },
+  {
+    name: 'group_clips',
+    description: 'Groupe (ou dégroupe avec ungroup=true) des clips pour qu’ils se déplacent ensemble.',
+    input_schema: S('', { clip_ids: ID_LIST, ungroup: { type: 'boolean' } }, ['clip_ids']),
+  },
+  {
     name: 'remember',
     description: "Enregistre durablement une préférence de l'utilisateur (style, habitudes, choix récurrents) pour les prochaines fois. Utilise-le quand il exprime un goût ou une règle à retenir.",
     input_schema: S('', { note: { type: 'string' } }, ['note']),
@@ -272,6 +333,15 @@ function clipSummary(c: Clip, trackIndex: number) {
     if (c.fadeOut) o.fade_out = c.fadeOut;
   }
   if (c.hold) o.freeze_frame = true;
+  if (c.reverse) o.reverse = true;
+  if (c.speedCurveName) o.speed_ramp = c.speedCurveName;
+  if (c.role === 'caption') o.caption = true;
+  if (c.segment?.enabled) o.background_removed = true;
+  if (c.motion) o.stabilized = true;
+  if (c.linkId) o.linked = c.linkId;
+  if (c.groupId) o.group = c.groupId;
+  const afx = Object.entries(c.audioFx ?? {}).filter(([, v]) => v);
+  if (afx.length) o.audio_effects = Object.fromEntries(afx);
   if (c.text) o.text = { content: c.text.content, font: c.text.fontFamily, size: c.text.fontSize, color: c.text.color };
   const tf = c.transform;
   if (tf.x || tf.y || tf.scale !== 1 || tf.rotation || tf.opacity !== 1) o.transform = { x: r3(tf.x), y: r3(tf.y), scale: r3(tf.scale), rotation: tf.rotation, opacity: tf.opacity };
@@ -308,6 +378,7 @@ export function projectState() {
       .map(({ c, ti }) => clipSummary(c, ti)),
     assets: p.assets.map((a) => ({ id: a.id, name: a.name, kind: a.kind, duration: r3(a.duration), width: a.width, height: a.height, has_audio: a.hasAudio })),
     markers: p.markers.map((m) => ({ time: r3(m.t), label: m.label })),
+    magnetic_main_track: !!p.magnetic,
     notes: 'Piste 0 = tout en haut (dessinée par-dessus). Coordonnées x/y en fraction de l\'image, 0 = centre, y positif vers le bas.',
   };
 }
@@ -634,6 +705,106 @@ export async function execTool(name: string, input: unknown): Promise<{ content:
         if (o.action === 'redo') redo();
         else undo();
         return { content: ok({ ok: true }), label: o.action === 'redo' ? 'Rétablit' : 'Annule' };
+      case 'generate_subtitles': {
+        const ids = existing(strs(o, 'clip_ids'));
+        const lang = str(o, 'language', true) ?? 'french';
+        const style = str(o, 'style', true) ?? 'tiktok';
+        const { transcribeClip, groupWords, placeCaptions, WHISPER_MODELS } = await import('./transcribe');
+        const words = [];
+        for (const id of ids) {
+          const c = s().project.clips.find((x) => x.id === id)!;
+          words.push(...(await transcribeClip(c, { model: WHISPER_MODELS[1].id, language: lang }, () => undefined)));
+        }
+        words.sort((a, b) => a.start - b.start);
+        const caps = groupWords(words, s().project.height > s().project.width ? 22 : 34);
+        placeCaptions(caps, style);
+        return { content: ok({ captions: caps.length, preview: caps.slice(0, 5).map((c) => `${r3(c.start)}: ${c.text}`) }), label: `Sous-titres (${caps.length})` };
+      }
+      case 'duck_music': {
+        const n = duckMusic(existing(strs(o, 'music_clip_ids')), num(o, 'depth_db', true) ?? 12);
+        return { content: ok({ speech_passages: n }), label: 'Baisse la musique sous la voix' };
+      }
+      case 'normalize_audio': {
+        const n = await normalizeClips(existing(strs(o, 'clip_ids')));
+        return { content: ok({ normalized: n }), label: 'Harmonise le volume' };
+      }
+      case 'set_audio_effects': {
+        const ids = existing(strs(o, 'clip_ids'));
+        const map: Record<string, string> = { voice: 'voice', denoise: 'denoise', eq_low: 'eqLow', eq_mid: 'eqMid', eq_high: 'eqHigh', compressor: 'compressor', pitch: 'pitch', echo: 'echo', reverb: 'reverb' };
+        updateClips(ids, (c) => {
+          for (const [k, f] of Object.entries(map)) if (o[k] !== undefined) (c.audioFx as unknown as Record<string, unknown>)[f] = o[k];
+        });
+        return { content: ok({ updated: ids.length }), label: 'Traitement du son' };
+      }
+      case 'set_speed_ramp': {
+        const ids = existing(strs(o, 'clip_ids'));
+        const ramp = str(o, 'ramp', true);
+        if (ramp !== undefined) {
+          const cv = SPEED_CURVES.find((x) => x.id === ramp);
+          if (ramp !== 'none' && !cv) throw new InputError('Rampe inconnue.');
+          setSpeedCurve(ids, cv ? cv.points : null, cv ? cv.id : null);
+        }
+        if (typeof o.reverse === 'boolean') setReverse(ids, o.reverse);
+        return { content: ok({ updated: ids.length }), label: 'Vitesse' };
+      }
+      case 'apply_template': {
+        const { TEMPLATES } = await import('../state/templates');
+        const t = TEMPLATES.find((x) => x.id === o.template_id);
+        if (!t) throw new InputError('Modèle inconnu.');
+        await t.run();
+        return { content: ok({ applied: t.id }), label: `Modèle « ${t.name} »` };
+      }
+      case 'add_sound_effect': {
+        const { SFX, renderSfx } = await import('../media/sfx');
+        const { encodeWav } = await import('../export/exporter');
+        const { importFiles } = await import('../persist/session');
+        const def = SFX.find((x) => x.id === o.sfx_id);
+        if (!def) throw new InputError('Bruitage inconnu.');
+        const [a] = await importFiles([{ file: new File([encodeWav(await renderSfx(def))], `${def.name}.wav`, { type: 'audio/wav' }) }]);
+        if (a) addAssetClip(a.id, { start: num(o, 'time')! });
+        return { content: ok({ added: def.id }), label: `Bruitage « ${def.name} »` };
+      }
+      case 'generate_music': {
+        const { generateMusic, MUSIC_STYLES } = await import('../media/music');
+        const { encodeWav } = await import('../export/exporter');
+        const { importFiles } = await import('../persist/session');
+        const st = MUSIC_STYLES.find((x) => x.id === o.style) ?? MUSIC_STYLES[0];
+        const dur = num(o, 'duration', true) ?? Math.max(15, projectDuration(s().project));
+        const buf = await generateMusic(st.id, dur, Math.floor(Math.random() * 1e9));
+        const [a] = await importFiles([{ file: new File([encodeWav(buf)], `Musique ${st.name}.wav`, { type: 'audio/wav' }) }]);
+        if (!a) throw new InputError('Création de la musique impossible.');
+        addAssetClip(a.id, { start: 0 });
+        const id = s().selection[0];
+        const vol = num(o, 'volume', true) ?? 0.4;
+        updateClips([id], (c) => {
+          c.volume = vol;
+          c.fadeOut = 2;
+        });
+        return { content: ok({ music_clip_id: id }), label: `Musique « ${st.name} »` };
+      }
+      case 'video_ai': {
+        const id = existing([str(o, 'clip_id')!])[0];
+        const { stabilizeClip, autoReframe } = await import('./motion');
+        if (o.action === 'stabilize') await stabilizeClip(id);
+        else if (o.action === 'reframe') await autoReframe(id);
+        else updateClips([id], (c) => void (c.segment = { ...c.segment, enabled: o.enabled !== false }));
+        return { content: ok({ done: o.action }), label: o.action === 'stabilize' ? 'Stabilise' : o.action === 'reframe' ? 'Recadre sur le visage' : 'Détourage IA' };
+      }
+      case 'match_color':
+        await matchColor(existing(strs(o, 'clip_ids')), existing([str(o, 'reference_clip_id')!])[0]);
+        return { content: ok({ ok: true }), label: 'Harmonise les couleurs' };
+      case 'add_marker': {
+        const t = num(o, 'time')!;
+        const label = str(o, 'label', true);
+        update((p) => void p.markers.push({ id: uid('m_'), t, label: label ?? `Repère ${p.markers.length + 1}`, color: '#ffc542' }));
+        return { content: ok({ ok: true }), label: 'Ajoute un repère' };
+      }
+      case 'group_clips': {
+        const ids = existing(strs(o, 'clip_ids'));
+        if (o.ungroup) ungroupClips(ids);
+        else groupClips(ids);
+        return { content: ok({ ok: true }), label: o.ungroup ? 'Dégroupe' : 'Groupe' };
+      }
       case 'remember': {
         const note = str(o, 'note')!;
         addMemory(note);
