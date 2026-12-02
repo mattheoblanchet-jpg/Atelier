@@ -21,6 +21,14 @@ import * as music from './media/music';
 
 createRoot(document.getElementById('root')!).render(<App />);
 
+// Son en AAC à l'export même si le navigateur (Safari, iPad) n'a pas d'encodeur AAC intégré.
+import('@mediabunny/aac-encoder')
+  .then((m) => m.registerAacEncoder())
+  .catch(() => undefined);
+
+// Demande au navigateur de ne pas effacer les projets (important sur iPad / Safari).
+navigator.storage?.persist?.().catch(() => undefined);
+
 // Outils de diagnostic accessibles depuis la console du navigateur avec ?debug dans l'adresse.
 if (import.meta.env.DEV || new URLSearchParams(location.search).has('debug')) {
   (window as unknown as Record<string, unknown>).atelier = { store, actions, session, exporter, player, effects, gltransitions, compositor, aiTools, assistant, projectFile, motion, templates, proxy, transcribe, sfx, music };

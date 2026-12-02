@@ -11,6 +11,29 @@ import { addMarker, copyClips, deleteClips, duplicateClips, freezeFrame, groupCl
 import { actionFor } from './state/shortcuts';
 import { ShortcutsDialog } from './ui/ShortcutsDialog';
 import { Tour } from './ui/Tour';
+import { setLayout, useLayout } from './state/layout';
+
+function useViewport() {
+  const [v, setV] = useState({ w: window.innerWidth, h: window.innerHeight });
+  useEffect(() => {
+    const on = () => setV({ w: window.innerWidth, h: window.innerHeight });
+    window.addEventListener('resize', on);
+    return () => window.removeEventListener('resize', on);
+  }, []);
+  return v;
+}
+
+function useMediaQuery(q: string) {
+  const [m, setM] = useState(() => window.matchMedia?.(q).matches ?? false);
+  useEffect(() => {
+    const mq = window.matchMedia?.(q);
+    if (!mq) return;
+    const on = () => setM(mq.matches);
+    mq.addEventListener('change', on);
+    return () => mq.removeEventListener('change', on);
+  }, [q]);
+  return m;
+}
 import { player } from './engine/player';
 import { projectDuration } from './engine/timeline';
 import { boot, filesFromDrop, importFiles, needsPermission, reconnectMedia } from './persist/session';
@@ -79,8 +102,15 @@ export function App() {
   const job = useEditor((s) => s.job);
   const [ready, setReady] = useState(false);
   const [dragging, setDragging] = useState(false);
-  const [tlHeight, setTlHeight] = useState(() => Math.round(window.innerHeight * 0.36));
   const dragDepth = useRef(0);
+  const layout = useLayout((s) => s.layout);
+  const leftOpen = useLayout((s) => s.leftOpen);
+  const rightOpen = useLayout((s) => s.rightOpen);
+  const viewport = useViewport();
+  const coarse = useMediaQuery('(pointer: coarse)');
+  const touch = layout.touch === 'on' || (layout.touch === 'auto' && coarse);
+  // Écran étroit (iPad en portrait, petite fenêtre) : les panneaux deviennent des tiroirs.
+  const compact = viewport.w < 1100;
   useMedia((s) => s.status);
   useShortcuts();
 
@@ -117,10 +147,12 @@ export function App() {
     await importFiles(await filesFromDrop(e.dataTransfer));
   };
 
-  const startResize = (e: React.PointerEvent) => {
-    const y0 = e.clientY;
-    const h0 = tlHeight;
-    const move = (ev: PointerEvent) => setTlHeight(Math.min(window.innerHeight - 260, Math.max(160, h0 - (ev.clientY - y0))));
+  // Redimensionnement des panneaux (souris ou doigt).
+  const dragSize = (e: React.PointerEvent, axis: 'x' | 'y', get: () => number, set: (v: number) => void, dir: 1 | -1, min: number, max: number) => {
+    e.preventDefault();
+    const p0 = axis === 'x' ? e.clientX : e.clientY;
+    const v0 = get();
+    const move = (ev: PointerEvent) => set(Math.min(max, Math.max(min, v0 + dir * ((axis === 'x' ? ev.clientX : ev.clientY) - p0))));
     const up = () => {
       window.removeEventListener('pointermove', move);
       window.removeEventListener('pointerup', up);
@@ -129,24 +161,62 @@ export function App() {
     window.addEventListener('pointerup', up);
   };
 
+  const L = layout;
+  const tlH = L.showTimeline ? Math.min(L.timelineH, Math.max(150, viewport.h - 220)) : 0;
+  // Ordre des panneaux : bibliothèque et réglages peuvent échanger leurs côtés.
+  const firstIsLibrary = L.inspectorSide === 'right';
+  const showFirst = compact ? false : firstIsLibrary ? L.showLeft : L.showRight;
+  const showSecond = compact ? false : firstIsLibrary ? L.showRight : L.showLeft;
+  const wFirst = firstIsLibrary ? L.leftW : L.rightW;
+  const wSecond = firstIsLibrary ? L.rightW : L.leftW;
+  const cols = [showFirst ? `${wFirst}px` : '', 'minmax(0, 1fr)', showSecond ? `${wSecond}px` : ''].filter(Boolean).join(' ');
+  const maxSide = Math.max(240, viewport.w * 0.42);
+  const library = (
+    <div className={`panel-slot ${compact ? 'drawer left-drawer' : ''} ${compact && leftOpen ? 'open' : ''}`}>
+      <LeftPanel />
+      {!compact && (
+        <div className={`col-resizer ${firstIsLibrary ? 'at-right' : 'at-left'}`}
+          onPointerDown={(e) => dragSize(e, 'x', () => L.leftW, (v) => setLayout({ leftW: v }), firstIsLibrary ? 1 : -1, 240, maxSide)} />
+      )}
+    </div>
+  );
+  const inspector = (
+    <div className={`panel-slot ${compact ? 'drawer right-drawer' : ''} ${compact && rightOpen ? 'open' : ''}`}>
+      <Inspector />
+      {!compact && (
+        <div className={`col-resizer ${firstIsLibrary ? 'at-left' : 'at-right'}`}
+          onPointerDown={(e) => dragSize(e, 'x', () => L.rightW, (v) => setLayout({ rightW: v }), firstIsLibrary ? -1 : 1, 260, maxSide)} />
+      )}
+    </div>
+  );
+
   return (
     <div
-      className="app"
+      className={`app ${touch ? 'touch' : ''} ${compact ? 'compact' : ''}`}
       onDragEnter={onDragEnter}
       onDragLeave={onDragLeave}
       onDragOver={(e) => e.dataTransfer.types.includes('Files') && e.preventDefault()}
       onDrop={onDrop}
-      style={{ gridTemplateRows: `48px minmax(0, 1fr) 6px ${tlHeight}px` }}
+      style={{
+        gridTemplateRows: L.showTimeline ? `48px minmax(0, 1fr) 6px ${tlH}px` : '48px minmax(0, 1fr)',
+        ['--accent' as string]: L.accent,
+        ['--accent-2' as string]: L.accent,
+        ['--accent-soft' as string]: L.accent + '24',
+      }}
     >
       <TopBar />
-      <div className="workspace">
-        <LeftPanel />
+      <div className="workspace" style={{ gridTemplateColumns: cols }}>
+        {compact ? library : showFirst ? (firstIsLibrary ? library : inspector) : null}
         <Preview />
-        <Inspector />
+        {compact ? inspector : showSecond ? (firstIsLibrary ? inspector : library) : null}
+        {compact && (leftOpen || rightOpen) && <div className="drawer-back" onClick={() => useLayout.setState({ leftOpen: false, rightOpen: false })} />}
         {assistantOpen && <AssistantPanel />}
       </div>
-      <div className="resizer" onPointerDown={startResize} title="Glisser pour redimensionner" />
-      <Timeline />
+      {L.showTimeline && (
+        <div className="resizer" title="Glisser pour redimensionner"
+          onPointerDown={(e) => dragSize(e, 'y', () => tlH, (v) => setLayout({ timelineH: v }), -1, 150, viewport.h - 200)} />
+      )}
+      {L.showTimeline && <Timeline />}
       {ready && needsPermission() && (
         <div className="banner">
           Pour retrouver tes médias, ton navigateur demande ton autorisation.

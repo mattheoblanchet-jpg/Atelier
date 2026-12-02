@@ -14,6 +14,7 @@
   "dependencies": {
     "@anthropic-ai/sdk": "^1.16.0",
     "@huggingface/transformers": "^4.3.2",
+    "@mediabunny/aac-encoder": "^1.66.5",
     "@mediapipe/tasks-vision": "^1.2.3",
     "fflate": "^0.8.3",
     "immer": "^11.2.14",

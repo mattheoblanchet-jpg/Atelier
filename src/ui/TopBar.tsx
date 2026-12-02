@@ -1,8 +1,10 @@
 // Barre du haut : projets, annuler/rétablir, format, export.
 
 import { useEffect, useState } from 'react';
-import { ChevronDown, CircleHelp, Download, FolderInput, FolderOpen, Keyboard, Link2, Plus, Redo2, Save, Sparkles, Trash2, Undo2 } from 'lucide-react';
+import { ChevronDown, CircleHelp, PanelLeft, PanelRight, Download, FolderInput, FolderOpen, Keyboard, Link2, Plus, Redo2, Save, Sparkles, Trash2, Undo2 } from 'lucide-react';
 import { exportProjectFile, importProjectFile, relinkByName } from '../persist/projectFile';
+import { LayoutMenu } from './LayoutMenu';
+import { useLayout } from '../state/layout';
 import { runJob, toast } from '../state/store';
 import { redo, undo, update, useEditor, endMerge } from '../state/store';
 import { listProjects, type ProjectSummary } from '../persist/db';
@@ -31,11 +33,11 @@ export function TopBar() {
     <header className="topbar">
       <div className="brand">
         <span className="logo">▶</span>
-        <span>Atelier</span>
+        <span className="lbl">Atelier</span>
       </div>
       <div className="project-menu">
         <button className="btn ghost" onClick={() => setMenu(!menu)} title="Mes projets">
-          <FolderOpen size={16} /> Projets <ChevronDown size={14} />
+          <FolderOpen size={16} /> <span className="lbl">Projets</span> <ChevronDown size={14} />
         </button>
         {menu && (
           <>
@@ -94,6 +96,15 @@ export function TopBar() {
       <span className="chip static" title="Format du projet (modifiable dans le panneau de droite quand rien n'est sélectionné)">
         {ratio?.id ?? `${w}×${h}`} · {Math.min(w, h)}p
       </span>
+      <span className="compact-only">
+        <button className="btn ghost" title="Bibliothèque" aria-label="Bibliothèque" onClick={() => useLayout.setState((s) => ({ leftOpen: !s.leftOpen, rightOpen: false }))}>
+          <PanelLeft size={16} /> <span className="lbl">Bibliothèque</span>
+        </button>
+        <button className="btn ghost" title="Réglages" aria-label="Réglages" onClick={() => useLayout.setState((s) => ({ rightOpen: !s.rightOpen, leftOpen: false }))}>
+          <PanelRight size={16} /> <span className="lbl">Réglages</span>
+        </button>
+      </span>
+      <LayoutMenu />
       <button className="icon-btn" title="Raccourcis clavier" onClick={() => useEditor.setState({ shortcutsOpen: true })}>
         <Keyboard size={17} />
       </button>
@@ -106,11 +117,11 @@ export function TopBar() {
       <button className="icon-btn" title="Rétablir (Ctrl/Cmd+Maj+Z)" disabled={!canRedo} onClick={redo}>
         <Redo2 size={18} />
       </button>
-      <button className={`btn ai-btn ${assistantOpen ? 'active' : ''}`} onClick={() => useEditor.setState({ assistantOpen: !assistantOpen })} title="Assistant IA">
-        <Sparkles size={16} /> Assistant IA
+      <button className={`btn ai-btn ${assistantOpen ? 'active' : ''}`} onClick={() => useEditor.setState({ assistantOpen: !assistantOpen })} title="Assistant IA" aria-label="Assistant IA">
+        <Sparkles size={16} /> <span className="lbl">Assistant IA</span>
       </button>
-      <button className="btn primary" onClick={() => useEditor.setState({ exportOpen: true })}>
-        <Download size={16} /> Exporter
+      <button className="btn primary" title="Exporter" aria-label="Exporter" onClick={() => useEditor.setState({ exportOpen: true })}>
+        <Download size={16} /> <span className="lbl">Exporter</span>
       </button>
     </header>
   );

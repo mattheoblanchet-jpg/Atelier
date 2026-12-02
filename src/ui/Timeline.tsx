@@ -15,17 +15,19 @@ import { clipEnd, fmtTime, projectDuration } from '../engine/timeline';
 import { PEAKS_PER_SEC, useMedia } from '../media/registry';
 import { player } from '../engine/player';
 import { filesFromDrop, importFiles } from '../persist/session';
+import { TRACK_SCALE, useLayout } from '../state/layout';
 
 const HEADER_W = 132;
 const RULER_H = 28;
-const trackHeight = (t: Track, isMain: boolean) => (t.kind === 'audio' ? 54 : isMain ? 78 : 64);
+const trackHeight = (t: Track, isMain: boolean, k = 1) => Math.round((t.kind === 'audio' ? 54 : isMain ? 78 : 64) * k);
 
 type Drag =
   | { mode: 'move'; ids: string[]; anchor: string; x0: number; orig: Record<string, { start: number; trackId: string }>; moved: boolean }
   | { mode: 'trim'; id: string; edge: 'start' | 'end'; key: string }
   | { mode: 'scrub' }
   | { mode: 'slip'; id: string; x0: number; in0: number; key: string }
-  | { mode: 'marquee'; x0: number; y0: number; x1: number; y1: number; add: string[] };
+  | { mode: 'marquee'; x0: number; y0: number; x1: number; y1: number; add: string[] }
+  | { mode: 'tap'; x0: number; y0: number };
 
 // ---------- Forme d'onde ----------
 
@@ -79,7 +81,8 @@ const ClipView = memo(function ClipView(props: {
     for (const k of Object.values(c.keyframes)) k?.forEach((kf) => s.add(Math.round(kf.t * 1000) / 1000));
     return [...s];
   }, [c.keyframes]);
-  const showWave = !!peaks && (c.type === 'audio' || (c.type === 'video' && asset?.hasAudio && !c.muted));
+  const prefs = useLayout((s) => s.layout);
+  const showWave = prefs.waveforms && !!peaks && (c.type === 'audio' || (c.type === 'video' && asset?.hasAudio && !c.muted));
   const waveH = c.type === 'audio' ? height - 22 : 18;
   const label =
     c.type === 'text' ? c.text?.content.split('\n')[0] || 'Texte' : c.name;
@@ -90,7 +93,7 @@ const ClipView = memo(function ClipView(props: {
       onPointerDown={(e) => props.onPointerDown(e, c, 'body')}
       title={`${label} · ${fmtTime(c.duration)}${c.speed !== 1 ? ` · ×${c.speed}` : ''}`}
     >
-      {(c.type === 'video' || c.type === 'image') && thumb && (
+      {(c.type === 'video' || c.type === 'image') && thumb && prefs.clipThumbs && (
         <div className="clip-thumbs" style={{ backgroundImage: `url(${thumb})`, bottom: showWave ? waveH : 0 }} />
       )}
       <div className="clip-label">
@@ -193,6 +196,8 @@ export function Timeline() {
   const [scroll, setScroll] = useState({ left: 0, w: 1000 });
   const [snapLine, setSnapLine] = useState<number | null>(null);
   const [dropHint, setDropHint] = useState<{ trackId: string; t: number } | null>(null);
+  const longPress = useRef(0);
+  const touchDragging = useRef(false);
 
   const duration = projectDuration(project);
   const contentW = Math.max((duration + 30) * zoom, scroll.w - HEADER_W + 200);
@@ -262,6 +267,30 @@ export function Timeline() {
       select(sel);
     }
     if (track?.locked) return;
+    if (e.pointerType === 'touch' && part === 'body') {
+      // Au doigt : un glissement fait défiler la timeline, un appui long attrape le clip.
+      const target = e.currentTarget as HTMLElement;
+      const pointerId = e.pointerId;
+      const x0 = e.clientX;
+      clearTimeout(longPress.current);
+      longPress.current = window.setTimeout(() => {
+        touchDragging.current = true;
+        try {
+          target.setPointerCapture(pointerId);
+        } catch {
+          /* doigt déjà levé */
+        }
+        navigator.vibrate?.(12);
+        const ids = sel.filter((id) => project.clips.some((c) => c.id === id));
+        const orig: Record<string, { start: number; trackId: string }> = {};
+        for (const id of ids) {
+          const c = project.clips.find((x) => x.id === id)!;
+          orig[id] = { start: c.start, trackId: c.trackId };
+        }
+        setDrag({ mode: 'move', ids, anchor: clip.id, x0, orig, moved: false });
+      }, 320);
+      return;
+    }
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
     if (part === 'body' && e.altKey && (clip.type === 'video' || clip.type === 'audio')) {
       setDrag({ mode: 'slip', id: clip.id, x0: e.clientX, in0: clip.inPoint, key: `slip-${clip.id}-${Date.now()}` });
@@ -285,6 +314,7 @@ export function Timeline() {
 
   const onMove = (e: React.PointerEvent) => {
     if (!drag) return;
+    if (drag.mode === 'tap') return;
     if (drag.mode === 'scrub') {
       player.seek(timeAt(e.clientX));
       return;
@@ -357,7 +387,18 @@ export function Timeline() {
     if (!drag.moved) setDrag({ ...drag, moved: true });
   };
 
+  const onCancel = () => {
+    clearTimeout(longPress.current);
+    touchDragging.current = false;
+    setDrag(null);
+    setGhosts({});
+    setSnapLine(null);
+  };
+
   const onUp = () => {
+    clearTimeout(longPress.current);
+    touchDragging.current = false;
+    if (drag?.mode === 'tap') player.seek(timeAt(drag.x0));
     if (drag?.mode === 'move' && drag.moved && Object.keys(ghosts).length) {
       moveClips(Object.entries(ghosts).map(([id, g]) => ({ id, ...g })));
     } else if (drag?.mode === 'move' && !drag.moved && selection.length > 1) {
@@ -375,6 +416,11 @@ export function Timeline() {
   const onLaneDown = (e: React.PointerEvent) => {
     if (e.button !== 0) return;
     if (!e.shiftKey) select([]);
+    if (e.pointerType === 'touch') {
+      // Au doigt : toucher = placer le curseur, glisser = faire défiler.
+      setDrag({ mode: 'tap', x0: e.clientX, y0: e.clientY });
+      return;
+    }
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
     setDrag({ mode: 'marquee', x0: e.clientX, y0: e.clientY, x1: e.clientX, y1: e.clientY, add: e.shiftKey ? selection : [] });
   };
@@ -400,14 +446,50 @@ export function Timeline() {
   };
 
   // Le zoom au pavé tactile (ctrl+molette) doit pouvoir bloquer le zoom de la page.
+  // Au doigt : pincer pour zoomer, et pas de défilement pendant qu'on déplace un clip.
   useEffect(() => {
     const el = scroller.current;
     if (!el) return;
     const block = (e: WheelEvent) => {
       if (e.ctrlKey || e.metaKey) e.preventDefault();
     };
+    let pinch: { d0: number; z0: number; t: number; x: number } | null = null;
+    const dist = (t: TouchList) => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
+    const onTouchStart = (e: TouchEvent) => {
+      if (e.touches.length === 2) {
+        clearTimeout(longPress.current);
+        const r = el.getBoundingClientRect();
+        const x = (e.touches[0].clientX + e.touches[1].clientX) / 2;
+        const z = useEditor.getState().zoom;
+        pinch = { d0: dist(e.touches), z0: z, x, t: Math.max(0, (x - r.left + el.scrollLeft - HEADER_W) / z) };
+      }
+    };
+    const onTouchMove = (e: TouchEvent) => {
+      if (touchDragging.current) {
+        e.preventDefault();
+        return;
+      }
+      if (pinch && e.touches.length === 2) {
+        e.preventDefault();
+        const nz = Math.min(800, Math.max(2, (pinch.z0 * dist(e.touches)) / pinch.d0));
+        useEditor.setState({ zoom: nz });
+        const r = el.getBoundingClientRect();
+        el.scrollLeft = pinch.t * nz + HEADER_W - (pinch.x - r.left);
+      }
+    };
+    const onTouchEnd = (e: TouchEvent) => {
+      if (e.touches.length < 2) pinch = null;
+    };
     el.addEventListener('wheel', block, { passive: false });
-    return () => el.removeEventListener('wheel', block);
+    el.addEventListener('touchstart', onTouchStart, { passive: true });
+    el.addEventListener('touchmove', onTouchMove, { passive: false });
+    el.addEventListener('touchend', onTouchEnd);
+    return () => {
+      el.removeEventListener('wheel', block);
+      el.removeEventListener('touchstart', onTouchStart);
+      el.removeEventListener('touchmove', onTouchMove);
+      el.removeEventListener('touchend', onTouchEnd);
+    };
   }, []);
 
   const onDragOver = (e: React.DragEvent, track: Track) => {
@@ -523,7 +605,7 @@ export function Timeline() {
         onWheel={onWheel}
         onPointerMove={onMove}
         onPointerUp={onUp}
-        onPointerCancel={onUp}
+        onPointerCancel={onCancel}
       >
         <div className="tl-inner" style={{ width: HEADER_W + contentW }}>
           <div className="ruler-row" style={{ height: RULER_H }}>
@@ -589,7 +671,8 @@ function TrackRow(props: {
   onDrop: (e: React.DragEvent) => void;
 }) {
   const { track, project, zoom } = props;
-  const h = trackHeight(track, props.isMain);
+  const k = useLayout((s) => TRACK_SCALE[s.layout.trackSize] * (s.layout.touch === 'on' ? 1.15 : 1));
+  const h = trackHeight(track, props.isMain, k);
   const own = project.clips.filter((c) => {
     const g = props.ghosts[c.id];
     return g ? g.trackId === track.id : c.trackId === track.id;

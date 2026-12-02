@@ -48,6 +48,31 @@ rien n'est envoyé sur internet.
 - **Visite guidée** (bouton `?`), **raccourcis clavier personnalisables** (icône clavier)
 - **Assistant IA (Claude)** qui sait utiliser toutes ces fonctions
 
+## Sur iPad
+
+Atelier fonctionne dans Safari sur iPad (iPadOS 17 ou plus récent conseillé) :
+
+1. Ouvre l'adresse d'Atelier dans Safari.
+2. Bouton **Partager** → **Sur l'écran d'accueil** : Atelier s'ouvre alors en plein écran comme une vraie appli,
+   et Safari ne supprime pas tes projets.
+3. Au doigt : **appui long** sur un clip pour le déplacer, glisser pour faire défiler, **pincer** la timeline pour zoomer,
+   pincer / tourner à deux doigts dans l'aperçu pour agrandir ou faire pivoter un élément.
+4. En portrait, la bibliothèque et les réglages s'ouvrent avec les deux boutons en haut de l'écran.
+
+Les vidéos s'importent depuis Photos ou Fichiers ; les exports arrivent dans **Fichiers → Téléchargements**.
+Sur iPad, garde des exports raisonnables (moins de ~1,5 Go) : la vidéo est préparée en mémoire avant d'être enregistrée.
+
+## Personnaliser l'écran
+
+Bouton **Disposition** (icône grille, en haut) :
+- 5 dispositions prêtes : Montage, Couleur (scopes + grand aperçu), Son (grande timeline), Timeline, Aperçu
+- afficher / masquer la bibliothèque, les réglages, la timeline, les scopes ; réglages à gauche ou à droite
+- taille des pistes, vignettes et formes d'onde, couleur d'accent, fond de l'aperçu, mode tactile
+- choisir les onglets de la bibliothèque, **enregistrer tes propres dispositions**
+- tirer les bords des panneaux pour changer leur largeur, et la barre au-dessus de la timeline pour sa hauteur
+
+Chaque appareil garde sa disposition (une pour le PC, une pour l'iPad).
+
 ## Raccourcis clavier
 
 | Touche | Action |

@@ -10,6 +10,7 @@ import { encodeWav } from '../export/exporter';
 import { Slider, Toggle } from './controls';
 import { createProxy, setProxiesEnabled, useProxies } from '../media/proxy';
 import { runJob } from '../state/store';
+import { useLayout } from '../state/layout';
 import type { Asset, TransitionType } from '../types';
 import { useEditor, type LeftTab } from '../state/store';
 import { addAdjustmentClip, addAssetClip, addEffect, addTextClip, applyFilter, setTransition } from '../state/actions';
@@ -36,10 +37,11 @@ const TABS: { id: LeftTab; label: string; icon: React.ReactNode }[] = [
 
 export function LeftPanel() {
   const tab = useEditor((s) => s.leftTab);
+  const hidden = useLayout((s) => s.layout.hiddenTabs);
   return (
     <div className="left">
       <nav className="left-tabs">
-        {TABS.map((t) => (
+        {TABS.filter((t) => !hidden.includes(t.id) || t.id === tab).map((t) => (
           <button key={t.id} className={tab === t.id ? 'active' : ''} onClick={() => useEditor.setState({ leftTab: t.id })}>
             {t.icon}
             <span>{t.label}</span>

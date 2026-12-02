@@ -225,6 +225,8 @@ export function ExportDialog() {
   })();
 
   const estMb = quality === 'custom' ? (mbps * duration) / 8 : null;
+  const pxRate = (W * H * fps) / (1920 * 1080 * 30);
+  const estimatedMb = estMb ?? ((quality === 'very-high' ? 24 : quality === 'high' ? 12 : 6) * pxRate * duration) / 8;
 
   return (
     <div className="modal-back" onPointerDown={(e) => e.target === e.currentTarget && phase.kind !== 'running' && close()}>
@@ -338,7 +340,10 @@ export function ExportDialog() {
               <Download size={18} /> Exporter
             </button>
             {duration <= 0 && mode !== 'frame' && <p className="hint">Ajoute des clips à la timeline pour pouvoir exporter.</p>}
-            {mode === 'video' && short >= 2160 && <p className="hint">En 4K et plus, garde l'onglet ouvert et branche ton ordinateur : c'est long et gourmand.</p>}
+            {mode === 'video' && short >= 2160 && <p className="hint">En 4K et plus, garde l'onglet ouvert et branche ton appareil : c'est long et gourmand.</p>}
+            {mode === 'video' && !('showSaveFilePicker' in window) && estimatedMb > 1200 && (
+              <p className="hint warn-text">Sur iPad / Safari, la vidéo est préparée en mémoire avant d'être enregistrée : au-delà d'environ 1,5 Go, l'export peut échouer. Baisse la résolution ou la qualité, ou exporte en plusieurs parties (entre repères).</p>
+            )}
           </div>
         )}
         {phase.kind === 'running' && (

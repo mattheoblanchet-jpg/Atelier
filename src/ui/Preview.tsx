@@ -8,6 +8,7 @@ import { player } from '../engine/player';
 import { fmtTime, getProp, projectDuration } from '../engine/timeline';
 import { setAnimProp } from '../state/actions';
 import { Scopes } from './Scopes';
+import { setLayout, useLayout } from '../state/layout';
 
 export function Preview() {
   const wrap = useRef<HTMLDivElement>(null);
@@ -17,8 +18,14 @@ export function Preview() {
   const selection = useEditor((s) => s.selection);
   const [box, setBox] = useState({ w: 640, h: 360 });
   const [quality, setQuality] = useState<'full' | 'half'>('full');
-  const [scopes, setScopes] = useState(false);
+  const [scopesLocal, setScopes] = useState(false);
+  const pinned = useLayout((s) => s.layout.scopesPinned);
+  const previewBg = useLayout((s) => s.layout.previewBg);
+  const scopes = scopesLocal || pinned;
   const drag = useRef<{ x0: number; y0: number; key: string; orig: Record<string, { x: number; y: number }> } | null>(null);
+  // Doigts posés sur l'aperçu (pincer pour zoomer / tourner un élément).
+  const pointers = useRef(new Map<number, { x: number; y: number }>());
+  const pinch = useRef<{ d0: number; a0: number; key: string; orig: Record<string, { s: number; r: number }> } | null>(null);
 
   useEffect(() => {
     if (!canvas.current) return;
@@ -68,6 +75,16 @@ export function Preview() {
     }
     if (!movable.length) return;
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pointers.current.size === 2) {
+      const [a, b] = [...pointers.current.values()];
+      const t = useEditor.getState().time;
+      const orig: Record<string, { s: number; r: number }> = {};
+      for (const c of movable) orig[c.id] = { s: getProp(c, 'scale', t - c.start), r: getProp(c, 'rotation', t - c.start) };
+      pinch.current = { d0: Math.hypot(a.x - b.x, a.y - b.y), a0: Math.atan2(b.y - a.y, b.x - a.x), key: 'pinch-' + Date.now(), orig };
+      drag.current = null;
+      return;
+    }
     const t = useEditor.getState().time;
     const orig: Record<string, { x: number; y: number }> = {};
     for (const c of movable) orig[c.id] = { x: getProp(c, 'x', t - c.start), y: getProp(c, 'y', t - c.start) };
@@ -75,6 +92,23 @@ export function Preview() {
   };
 
   const onMove = (e: React.PointerEvent) => {
+    if (pointers.current.has(e.pointerId)) pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    const pz = pinch.current;
+    if (pz && pointers.current.size === 2) {
+      const [a, b] = [...pointers.current.values()];
+      const k = Math.hypot(a.x - b.x, a.y - b.y) / Math.max(1, pz.d0);
+      const da = ((Math.atan2(b.y - a.y, b.x - a.x) - pz.a0) * 180) / Math.PI;
+      const t = useEditor.getState().time;
+      const local: Record<string, number> = {};
+      for (const c of movable) local[c.id] = t - c.start;
+      for (const c of movable) {
+        const o = pz.orig[c.id];
+        if (!o) continue;
+        setAnimProp([c.id], 'scale', Math.max(0.05, Math.min(10, o.s * k)), local, pz.key);
+        setAnimProp([c.id], 'rotation', Math.round(o.r + da), local, pz.key);
+      }
+      return;
+    }
     const d = drag.current;
     if (!d) return;
     const t = useEditor.getState().time;
@@ -89,7 +123,9 @@ export function Preview() {
     }
   };
 
-  const onUp = () => {
+  const onUp = (e: React.PointerEvent) => {
+    pointers.current.delete(e.pointerId);
+    if (pointers.current.size < 2) pinch.current = null;
     drag.current = null;
     endMerge();
   };
@@ -109,7 +145,7 @@ export function Preview() {
 
   return (
     <div className="preview">
-      <div className="preview-stage" ref={wrap}>
+      <div className={`preview-stage bg-${previewBg}`} ref={wrap}>
         <div className="canvas-frame" style={{ width: box.w, height: box.h }}>
           <canvas
             ref={canvas}
@@ -122,7 +158,7 @@ export function Preview() {
             onDoubleClick={() => canvas.current?.requestFullscreen?.()}
           />
           {player.error && <div className="preview-error">{player.error}</div>}
-          {scopes && <Scopes source={() => canvas.current} onClose={() => setScopes(false)} />}
+          {scopes && <Scopes source={() => canvas.current} onClose={() => { setScopes(false); if (pinned) setLayout({ scopesPinned: false }); }} />}
           {trackPick && <div className="pick-hint">Clique sur l'objet à suivre · <button className="btn ghost" onClick={() => useEditor.setState({ trackPick: null })}>Annuler</button></div>}
           {!project.clips.length && (
             <div className="preview-empty">

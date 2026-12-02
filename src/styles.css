@@ -1624,14 +1624,7 @@ input.zoom {
 
 /* ---------- Petits écrans ---------- */
 
-@media (max-width: 1000px) {
-  .workspace {
-    grid-template-columns: 220px minmax(0, 1fr);
-  }
-  .inspector {
-    display: none;
-  }
-}
+
 
 /* ---------- Bibliothèques (v2) ---------- */
 
@@ -2435,4 +2428,297 @@ select.select optgroup {
   display: flex;
   align-items: center;
   gap: 6px;
+}
+
+/* ---------- Disposition personnalisable ---------- */
+
+.panel-slot {
+  position: relative;
+  display: grid;
+  min-width: 0;
+  min-height: 0;
+}
+.panel-slot > .left,
+.panel-slot > .inspector {
+  min-height: 0;
+}
+.col-resizer {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 8px;
+  z-index: 15;
+  cursor: col-resize;
+  touch-action: none;
+}
+.col-resizer.at-right {
+  right: -4px;
+}
+.col-resizer.at-left {
+  left: -4px;
+}
+.col-resizer:hover {
+  background: var(--accent-soft);
+}
+.compact-only {
+  display: none;
+  gap: 4px;
+}
+.app.compact .compact-only {
+  display: inline-flex;
+}
+.app.compact .project-name {
+  min-width: 60px;
+  max-width: 140px;
+}
+.drawer {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  z-index: 26;
+  width: min(400px, 88vw);
+  transition: transform 0.22s ease;
+  box-shadow: 0 0 40px rgba(0, 0, 0, 0.5);
+}
+.left-drawer {
+  left: 0;
+  transform: translateX(-105%);
+}
+.right-drawer {
+  right: 0;
+  transform: translateX(105%);
+}
+.drawer.open {
+  transform: none;
+}
+.drawer-back {
+  position: absolute;
+  inset: 0;
+  z-index: 25;
+  background: rgba(0, 0, 0, 0.4);
+}
+.preview-stage.bg-grey {
+  background: #2a2b31;
+}
+.preview-stage.bg-checker {
+  background: repeating-conic-gradient(#202128 0 25%, #2b2c35 0 50%) 0 0 / 24px 24px;
+}
+.layout-menu {
+  width: 380px;
+  right: 0;
+  left: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  max-height: 80vh;
+}
+.layout-menu h4 {
+  margin: 0;
+}
+.layout-menu h5 {
+  margin: 8px 0 0;
+  color: var(--text-3);
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.6px;
+}
+.preset-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+.layout-preset {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px;
+  border-radius: 8px;
+  border: 1px solid var(--line-2);
+  background: var(--panel-3);
+  text-align: left;
+}
+.layout-preset:hover {
+  border-color: var(--accent);
+}
+.layout-preset small {
+  color: var(--text-3);
+  font-size: 10.5px;
+}
+.accents {
+  display: flex;
+  gap: 6px;
+}
+.accent {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  border: 2px solid transparent;
+}
+.accent.active {
+  border-color: #fff;
+}
+.tab-toggles {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+}
+.save-row,
+.saved-layout {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.saved-layout .btn {
+  flex: 1;
+  justify-content: flex-start;
+}
+
+/* ---------- Mode tactile (iPad, écrans tactiles) ---------- */
+
+html,
+body {
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  -webkit-touch-callout: none;
+  overscroll-behavior: none;
+}
+.canvas-frame canvas,
+.ruler-lane,
+.trim,
+.resizer,
+.wheel-pad,
+.curves,
+.curve-editor {
+  touch-action: none;
+}
+.lane,
+.clip {
+  touch-action: pan-x pan-y;
+}
+.app.touch {
+  font-size: 14px;
+}
+.app.touch .icon-btn {
+  min-width: 40px;
+  height: 40px;
+}
+.app.touch .icon-btn.tiny {
+  min-width: 30px;
+  height: 30px;
+}
+.app.touch .tool {
+  height: 40px;
+  min-width: 40px;
+}
+.app.touch .btn {
+  height: 40px;
+}
+.app.touch .chip {
+  height: 32px;
+  padding: 0 12px;
+}
+.app.touch .segmented button {
+  height: 32px;
+  padding: 0 12px;
+}
+.app.touch input[type='range'] {
+  height: 30px;
+}
+.app.touch input[type='range']::-webkit-slider-runnable-track {
+  height: 6px;
+}
+.app.touch input[type='range']::-webkit-slider-thumb {
+  width: 24px;
+  height: 24px;
+  margin-top: -9px;
+}
+.app.touch .trim {
+  width: 18px;
+}
+.app.touch .clip.selected .trim {
+  width: 16px;
+}
+.app.touch .left-tabs button {
+  padding: 12px 2px;
+}
+.app.touch .asset-add,
+.app.touch .asset-del,
+.app.touch .asset-mkproxy {
+  opacity: 1;
+  width: 28px;
+  height: 28px;
+}
+.app.touch .asset-del {
+  right: 36px;
+}
+.app.touch .ctl-num {
+  height: 30px;
+  width: 64px;
+}
+.app.touch .section-head {
+  padding: 14px 12px;
+}
+.app.touch .playhead-knob {
+  width: 22px;
+  height: 22px;
+  margin-left: -10px;
+}
+.app.touch .kf-btn {
+  width: 32px;
+  height: 32px;
+}
+.app.touch .pcard-grid {
+  grid-template-columns: repeat(auto-fill, minmax(110px, 1fr));
+}
+@media (hover: none) {
+  .asset-add,
+  .asset-del,
+  .asset-mkproxy {
+    opacity: 1;
+  }
+}
+.warn-text {
+  color: var(--warn);
+}
+
+/* ---------- Écran étroit (iPad en portrait) ---------- */
+
+.panel-slot > :not(.col-resizer) {
+  min-width: 0;
+  width: 100%;
+  overflow: hidden;
+}
+.ctl-head .ctl-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.topbar {
+  min-width: 0;
+  overflow: hidden;
+}
+@media (max-width: 1100px) {
+  .topbar .lbl,
+  .topbar .chip.static {
+    display: none;
+  }
+  .topbar .btn {
+    padding: 0 10px;
+  }
+  .topbar .brand {
+    margin-right: 0;
+  }
+}
+@media (max-width: 1300px) {
+  .topbar .chip.static {
+    display: none;
+  }
+}
+.transport-left {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
 }

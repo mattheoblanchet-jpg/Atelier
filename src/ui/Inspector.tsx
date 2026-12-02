@@ -149,7 +149,7 @@ function TransformPanel({ clip: c, ids, project }: { clip: Clip; ids: string[]; 
             <FlipVertical size={14} /> Vertical
           </button>
         </Row>
-        <p className="hint">Astuce : dans l'aperçu, glisse pour déplacer et utilise la molette pour zoomer. Le losange ◆ crée une image clé pour animer.</p>
+        <p className="hint">Astuce : dans l'aperçu, glisse pour déplacer ; molette ou pincement à deux doigts pour zoomer (et tourner sur iPad). Le losange ◆ crée une image clé pour animer.</p>
       </Section>
       {c.type !== 'text' && (
         <Section title="Cadrage">
