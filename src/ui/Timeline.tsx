@@ -1,0 +1,608 @@
+// Timeline multipiste : déplacer, rogner, couper, glisser-déposer, zoom, aimantation, repères.
+
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import {
+  Copy, Eye, EyeOff, Flag, Lock, Magnet, Maximize, Plus, Scissors, Trash2, Unlink, Unlock, Volume2, VolumeX, X,
+} from 'lucide-react';
+import type { Asset, Clip, Project, Track } from '../types';
+import { endMerge, select, update, useEditor } from '../state/store';
+import {
+  addAssetClip, addMarker, addTrack, deleteClips, detachAudio, duplicateClips, moveClips, removeMarker, removeTrack,
+  splitAt, trackAccepts, trimClip, updateTrack,
+} from '../state/actions';
+import { clipEnd, fmtTime, projectDuration } from '../engine/timeline';
+import { PEAKS_PER_SEC, useMedia } from '../media/registry';
+import { player } from '../engine/player';
+import { filesFromDrop, importFiles } from '../persist/session';
+
+const HEADER_W = 132;
+const RULER_H = 28;
+const trackHeight = (t: Track, isMain: boolean) => (t.kind === 'audio' ? 54 : isMain ? 78 : 64);
+
+type Drag =
+  | { mode: 'move'; ids: string[]; anchor: string; x0: number; orig: Record<string, { start: number; trackId: string }>; moved: boolean }
+  | { mode: 'trim'; id: string; edge: 'start' | 'end'; key: string }
+  | { mode: 'scrub' };
+
+// ---------- Forme d'onde ----------
+
+const Waveform = memo(function Waveform(props: { peaks: number[]; from: number; to: number; width: number; height: number; color: string }) {
+  const ref = useRef<HTMLCanvasElement>(null);
+  useEffect(() => {
+    const c = ref.current;
+    if (!c) return;
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const w = Math.max(1, Math.min(6000, Math.round(props.width * dpr)));
+    const h = Math.max(1, Math.round(props.height * dpr));
+    c.width = w;
+    c.height = h;
+    const ctx = c.getContext('2d')!;
+    ctx.clearRect(0, 0, w, h);
+    ctx.fillStyle = props.color;
+    const span = props.to - props.from;
+    for (let x = 0; x < w; x++) {
+      const t0 = props.from + (span * x) / w;
+      const t1 = props.from + (span * (x + 1)) / w;
+      const i0 = Math.floor(t0 * PEAKS_PER_SEC);
+      const i1 = Math.max(i0 + 1, Math.floor(t1 * PEAKS_PER_SEC));
+      let v = 0;
+      for (let i = i0; i < i1 && i < props.peaks.length; i++) v = Math.max(v, props.peaks[i] ?? 0);
+      const bh = Math.max(1, (v / 255) * h * 0.95);
+      ctx.fillRect(x, (h - bh) / 2, 1, bh);
+    }
+  }, [props.peaks, props.from, props.to, props.width, props.height, props.color]);
+  return <canvas ref={ref} className="wave" style={{ width: props.width, height: props.height }} />;
+});
+
+// ---------- Clip ----------
+
+const ClipView = memo(function ClipView(props: {
+  clip: Clip;
+  asset: Asset | undefined;
+  zoom: number;
+  height: number;
+  selected: boolean;
+  ghost: { start: number } | null;
+  thumb: string | undefined;
+  peaks: number[] | undefined;
+  missing: boolean;
+  onPointerDown: (e: React.PointerEvent, clip: Clip, part: 'body' | 'start' | 'end') => void;
+}) {
+  const { clip: c, zoom, height, selected, ghost, thumb, peaks, asset } = props;
+  const start = ghost ? ghost.start : c.start;
+  const width = Math.max(2, c.duration * zoom);
+  const kfTimes = useMemo(() => {
+    const s = new Set<number>();
+    for (const k of Object.values(c.keyframes)) k?.forEach((kf) => s.add(Math.round(kf.t * 1000) / 1000));
+    return [...s];
+  }, [c.keyframes]);
+  const showWave = !!peaks && (c.type === 'audio' || (c.type === 'video' && asset?.hasAudio && !c.muted));
+  const waveH = c.type === 'audio' ? height - 22 : 18;
+  const label =
+    c.type === 'text' ? c.text?.content.split('\n')[0] || 'Texte' : c.name;
+  return (
+    <div
+      className={`clip clip-${c.type} ${selected ? 'selected' : ''} ${ghost ? 'ghost' : ''} ${props.missing ? 'missing' : ''}`}
+      style={{ left: start * zoom, width, height: height - 6 }}
+      onPointerDown={(e) => props.onPointerDown(e, c, 'body')}
+      title={`${label} · ${fmtTime(c.duration)}${c.speed !== 1 ? ` · ×${c.speed}` : ''}`}
+    >
+      {(c.type === 'video' || c.type === 'image') && thumb && (
+        <div className="clip-thumbs" style={{ backgroundImage: `url(${thumb})`, bottom: showWave ? waveH : 0 }} />
+      )}
+      <div className="clip-label">
+        {c.speed !== 1 && <span className="badge">×{+c.speed.toFixed(2)}</span>}
+        {c.muted && c.type === 'video' && <VolumeX size={11} />}
+        <span>{label}</span>
+      </div>
+      {showWave && (
+        <div className="clip-wave" style={{ height: waveH }}>
+          <Waveform
+            peaks={peaks!}
+            from={c.inPoint}
+            to={c.inPoint + c.duration * c.speed}
+            width={width}
+            height={waveH}
+            color={c.type === 'audio' ? 'rgba(160,255,200,.85)' : 'rgba(255,255,255,.55)'}
+          />
+        </div>
+      )}
+      {c.fadeIn > 0 && <div className="fade-in" style={{ width: Math.min(width, c.fadeIn * zoom) }} />}
+      {c.fadeOut > 0 && <div className="fade-out" style={{ width: Math.min(width, c.fadeOut * zoom) }} />}
+      {kfTimes.map((t) => (
+        <span key={t} className="kf-dot" style={{ left: t * zoom - 4 }} />
+      ))}
+      {c.transition && <span className="trans-badge" title={`Transition : ${c.transition.type}`}>⟷</span>}
+      <div className="trim trim-start" onPointerDown={(e) => props.onPointerDown(e, c, 'start')} />
+      <div className="trim trim-end" onPointerDown={(e) => props.onPointerDown(e, c, 'end')} />
+    </div>
+  );
+});
+
+// ---------- Tête de lecture ----------
+
+function Playhead({ zoom, scroller }: { zoom: number; scroller: React.RefObject<HTMLDivElement | null> }) {
+  const time = useEditor((s) => s.time);
+  const playing = useEditor((s) => s.playing);
+  const x = HEADER_W + time * zoom;
+  useEffect(() => {
+    const el = scroller.current;
+    if (!el || !playing) return;
+    const left = el.scrollLeft;
+    const right = left + el.clientWidth;
+    if (x > right - 40 || x < left + HEADER_W) el.scrollLeft = x - HEADER_W - 40;
+  }, [x, playing, scroller]);
+  return (
+    <div className="playhead" style={{ transform: `translateX(${x}px)` }}>
+      <div className="playhead-knob" />
+    </div>
+  );
+}
+
+function TimeReadout({ fps, duration }: { fps: number; duration: number }) {
+  const time = useEditor((s) => s.time);
+  return (
+    <span className="tl-time">
+      {fmtTime(time, fps, true)} / {fmtTime(duration, fps, true)}
+    </span>
+  );
+}
+
+// ---------- Règle ----------
+
+const STEPS = [1 / 30, 0.1, 0.2, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600];
+
+function Ruler({ zoom, scrollLeft, viewW, width }: { zoom: number; scrollLeft: number; viewW: number; width: number }) {
+  const step = STEPS.find((s) => s * zoom >= 70) ?? 600;
+  const minor = step / 5;
+  const t0 = Math.max(0, Math.floor((scrollLeft - HEADER_W) / zoom / step) * step);
+  const t1 = (scrollLeft + viewW) / zoom;
+  const ticks: React.ReactNode[] = [];
+  for (let t = t0; t <= t1 + step; t += minor) {
+    const isMajor = Math.abs(t / step - Math.round(t / step)) < 1e-6;
+    ticks.push(
+      <div key={t.toFixed(4)} className={`tick ${isMajor ? 'major' : ''}`} style={{ left: t * zoom }}>
+        {isMajor && <span>{step < 1 ? fmtTime(t, 30, true) : fmtTime(t)}</span>}
+      </div>,
+    );
+  }
+  return (
+    <div className="ruler" style={{ width }}>
+      {ticks}
+    </div>
+  );
+}
+
+// ---------- Timeline ----------
+
+export function Timeline() {
+  const project = useEditor((s) => s.project);
+  const zoom = useEditor((s) => s.zoom);
+  const selection = useEditor((s) => s.selection);
+  const snapping = useEditor((s) => s.snapping);
+  const thumbs = useMedia((s) => s.thumbs);
+  const peaks = useMedia((s) => s.peaks);
+  const status = useMedia((s) => s.status);
+  const scroller = useRef<HTMLDivElement>(null);
+  const lanes = useRef(new Map<string, HTMLDivElement>());
+  const [drag, setDrag] = useState<Drag | null>(null);
+  const [ghosts, setGhosts] = useState<Record<string, { start: number; trackId: string }>>({});
+  const [scroll, setScroll] = useState({ left: 0, w: 1000 });
+  const [snapLine, setSnapLine] = useState<number | null>(null);
+  const [dropHint, setDropHint] = useState<{ trackId: string; t: number } | null>(null);
+
+  const duration = projectDuration(project);
+  const contentW = Math.max((duration + 30) * zoom, scroll.w - HEADER_W + 200);
+  const mainVideoId = [...project.tracks].reverse().find((t) => t.kind === 'video')?.id;
+  const assets = useMemo(() => new Map(project.assets.map((a) => [a.id, a])), [project.assets]);
+
+  useLayoutEffect(() => {
+    const el = scroller.current;
+    if (!el) return;
+    const ro = new ResizeObserver(() => setScroll({ left: el.scrollLeft, w: el.clientWidth }));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  const timeAt = useCallback(
+    (clientX: number) => {
+      const el = scroller.current!;
+      const r = el.getBoundingClientRect();
+      return Math.max(0, (clientX - r.left + el.scrollLeft - HEADER_W) / zoom);
+    },
+    [zoom],
+  );
+
+  const trackAt = (clientY: number): Track | null => {
+    for (const t of project.tracks) {
+      const el = lanes.current.get(t.id);
+      if (!el) continue;
+      const r = el.getBoundingClientRect();
+      if (clientY >= r.top && clientY < r.bottom) return t;
+    }
+    return null;
+  };
+
+  const snapTargets = useCallback(
+    (exclude: Set<string>) => {
+      const s = useEditor.getState();
+      const pts = [0, s.time, ...s.project.markers.map((m) => m.t)];
+      for (const c of s.project.clips) {
+        if (exclude.has(c.id)) continue;
+        pts.push(c.start, clipEnd(c));
+      }
+      return pts;
+    },
+    [],
+  );
+
+  const snap = (t: number, targets: number[]): { t: number; hit: number | null } => {
+    if (!useEditor.getState().snapping) return { t, hit: null };
+    const tol = 8 / zoom;
+    let best: number | null = null;
+    for (const p of targets) if (Math.abs(p - t) < tol && (best === null || Math.abs(p - t) < Math.abs(best - t))) best = p;
+    return best === null ? { t, hit: null } : { t: best, hit: best };
+  };
+
+  const onClipDown = (e: React.PointerEvent, clip: Clip, part: 'body' | 'start' | 'end') => {
+    if (e.button !== 0) return;
+    e.stopPropagation();
+    const track = project.tracks.find((t) => t.id === clip.trackId);
+    let sel = selection;
+    if (e.shiftKey || e.metaKey || e.ctrlKey) {
+      sel = selection.includes(clip.id) ? selection.filter((x) => x !== clip.id) : [...selection, clip.id];
+      select(sel);
+      return;
+    }
+    if (!selection.includes(clip.id)) {
+      sel = [clip.id];
+      select(sel);
+    }
+    if (track?.locked) return;
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    if (part === 'body') {
+      const ids = sel.filter((id) => {
+        const c = project.clips.find((x) => x.id === id);
+        return c && !project.tracks.find((t) => t.id === c.trackId)?.locked;
+      });
+      const orig: Record<string, { start: number; trackId: string }> = {};
+      for (const id of ids) {
+        const c = project.clips.find((x) => x.id === id)!;
+        orig[id] = { start: c.start, trackId: c.trackId };
+      }
+      setDrag({ mode: 'move', ids, anchor: clip.id, x0: e.clientX, orig, moved: false });
+    } else {
+      setDrag({ mode: 'trim', id: clip.id, edge: part, key: `trim-${clip.id}-${Date.now()}` });
+    }
+  };
+
+  const onMove = (e: React.PointerEvent) => {
+    if (!drag) return;
+    if (drag.mode === 'scrub') {
+      player.seek(timeAt(e.clientX));
+      return;
+    }
+    if (drag.mode === 'trim') {
+      const raw = timeAt(e.clientX);
+      const { t, hit } = snap(raw, snapTargets(new Set([drag.id])));
+      setSnapLine(hit);
+      trimClip(drag.id, drag.edge, t, drag.key);
+      return;
+    }
+    const dxPx = e.clientX - drag.x0;
+    const anchor = drag.orig[drag.anchor];
+    const overTrack = trackAt(e.clientY);
+    if (!drag.moved && Math.abs(dxPx) < 4 && (!overTrack || overTrack.id === anchor.trackId)) return;
+    let dt = dxPx / zoom;
+    const anchorClip = project.clips.find((c) => c.id === drag.anchor)!;
+    const targets = snapTargets(new Set(drag.ids));
+    const s1 = snap(anchor.start + dt, targets);
+    const s2 = snap(anchor.start + dt + anchorClip.duration, targets);
+    let hit: number | null = null;
+    if (s1.hit !== null && (s2.hit === null || Math.abs(s1.t - (anchor.start + dt)) <= Math.abs(s2.t - (anchor.start + dt + anchorClip.duration)))) {
+      dt = s1.t - anchor.start;
+      hit = s1.hit;
+    } else if (s2.hit !== null) {
+      dt = s2.t - anchorClip.duration - anchor.start;
+      hit = s2.hit;
+    }
+    const minStart = Math.min(...drag.ids.map((id) => drag.orig[id].start));
+    if (minStart + dt < 0) dt = -minStart;
+    // Changement de piste : même décalage d'index pour tous les clips déplacés.
+    const fromIdx = project.tracks.findIndex((t) => t.id === anchor.trackId);
+    const toIdx = overTrack ? project.tracks.findIndex((t) => t.id === overTrack.id) : fromIdx;
+    const delta = toIdx - fromIdx;
+    const g: Record<string, { start: number; trackId: string }> = {};
+    let ok = true;
+    for (const id of drag.ids) {
+      const o = drag.orig[id];
+      const c = project.clips.find((x) => x.id === id)!;
+      const ti = project.tracks.findIndex((t) => t.id === o.trackId) + delta;
+      const tr = project.tracks[ti];
+      if (!tr || !trackAccepts(tr, c.type) || tr.locked) ok = false;
+      g[id] = { start: o.start + dt, trackId: tr?.id ?? o.trackId };
+    }
+    if (!ok) for (const id of drag.ids) g[id].trackId = drag.orig[id].trackId;
+    setSnapLine(hit);
+    setGhosts(g);
+    if (!drag.moved) setDrag({ ...drag, moved: true });
+  };
+
+  const onUp = () => {
+    if (drag?.mode === 'move' && drag.moved && Object.keys(ghosts).length) {
+      moveClips(Object.entries(ghosts).map(([id, g]) => ({ id, ...g })));
+    } else if (drag?.mode === 'move' && !drag.moved && selection.length > 1) {
+      select([drag.anchor]);
+    }
+    if (drag?.mode === 'trim') endMerge();
+    setDrag(null);
+    setGhosts({});
+    setSnapLine(null);
+  };
+
+  const onLaneDown = (e: React.PointerEvent) => {
+    if (e.button !== 0) return;
+    if (!e.shiftKey) select([]);
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    player.seek(timeAt(e.clientX));
+    setDrag({ mode: 'scrub' });
+  };
+
+  const onWheel = (e: React.WheelEvent) => {
+    if (!(e.ctrlKey || e.metaKey)) return;
+    e.preventDefault();
+    const el = scroller.current!;
+    const t = timeAt(e.clientX);
+    const nz = Math.min(800, Math.max(2, zoom * Math.exp(-e.deltaY * 0.002)));
+    useEditor.setState({ zoom: nz });
+    requestAnimationFrame(() => {
+      const r = el.getBoundingClientRect();
+      el.scrollLeft = t * nz + HEADER_W - (e.clientX - r.left);
+    });
+  };
+
+  // Le zoom au pavé tactile (ctrl+molette) doit pouvoir bloquer le zoom de la page.
+  useEffect(() => {
+    const el = scroller.current;
+    if (!el) return;
+    const block = (e: WheelEvent) => {
+      if (e.ctrlKey || e.metaKey) e.preventDefault();
+    };
+    el.addEventListener('wheel', block, { passive: false });
+    return () => el.removeEventListener('wheel', block);
+  }, []);
+
+  const onDragOver = (e: React.DragEvent, track: Track) => {
+    const isAsset = e.dataTransfer.types.includes('application/x-atelier-asset');
+    const isFile = e.dataTransfer.types.includes('Files');
+    if (!isAsset && !isFile) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'copy';
+    setDropHint({ trackId: track.id, t: timeAt(e.clientX) });
+  };
+
+  const onDrop = async (e: React.DragEvent, track: Track) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setDropHint(null);
+    const raw = timeAt(e.clientX);
+    const { t } = snap(raw, snapTargets(new Set()));
+    const assetId = e.dataTransfer.getData('application/x-atelier-asset');
+    if (assetId) {
+      addAssetClip(assetId, { trackId: track.id, start: t, overwrite: true });
+      return;
+    }
+    const items = await filesFromDrop(e.dataTransfer);
+    const added = await importFiles(items);
+    let at = t;
+    for (const a of added) {
+      if (a.kind === 'lut') continue;
+      addAssetClip(a.id, { trackId: track.id, start: at, overwrite: true });
+      at += a.kind === 'image' ? 4 : a.duration;
+    }
+  };
+
+  const fit = () => {
+    const el = scroller.current;
+    if (!el || duration <= 0) return;
+    useEditor.setState({ zoom: Math.max(2, (el.clientWidth - HEADER_W - 40) / duration) });
+    el.scrollLeft = 0;
+  };
+
+  const sel = project.clips.filter((c) => selection.includes(c.id));
+
+  return (
+    <div className="timeline">
+      <div className="tl-toolbar">
+        <button className="tool" title="Couper au curseur (S)" onClick={() => splitAt(useEditor.getState().time, selection)}>
+          <Scissors size={16} />
+        </button>
+        <button className="tool" title="Supprimer (Suppr) · Maj+Suppr pour refermer le trou" disabled={!sel.length} onClick={() => deleteClips(selection)}>
+          <Trash2 size={16} />
+        </button>
+        <button className="tool" title="Dupliquer (Ctrl/Cmd+D)" disabled={!sel.length} onClick={() => duplicateClips(selection)}>
+          <Copy size={16} />
+        </button>
+        <button
+          className="tool"
+          title="Détacher le son de la vidéo"
+          disabled={sel.length !== 1 || sel[0].type !== 'video'}
+          onClick={() => detachAudio(sel[0].id)}
+        >
+          <Unlink size={16} />
+        </button>
+        <span className="sep" />
+        <button className="tool" title="Ajouter un repère (M)" onClick={() => addMarker(useEditor.getState().time)}>
+          <Flag size={16} />
+        </button>
+        <button
+          className={`tool ${snapping ? 'active' : ''}`}
+          title="Aimantation (N)"
+          onClick={() => useEditor.setState({ snapping: !snapping })}
+        >
+          <Magnet size={16} />
+        </button>
+        <span className="sep" />
+        <button className="tool text" onClick={() => addTrack('video')} title="Ajouter une piste vidéo">
+          <Plus size={14} /> Vidéo
+        </button>
+        <button className="tool text" onClick={() => addTrack('audio')} title="Ajouter une piste audio">
+          <Plus size={14} /> Audio
+        </button>
+        <div className="grow" />
+        <TimeReadout fps={project.fps} duration={duration} />
+        <button className="tool" title="Tout afficher" onClick={fit}>
+          <Maximize size={15} />
+        </button>
+        <input
+          className="zoom"
+          type="range"
+          min={Math.log(2)}
+          max={Math.log(800)}
+          step={0.01}
+          value={Math.log(zoom)}
+          style={{ '--pct': `${((Math.log(zoom) - Math.log(2)) / (Math.log(800) - Math.log(2))) * 100}%` } as React.CSSProperties}
+          onChange={(e) => useEditor.setState({ zoom: Math.exp(parseFloat(e.target.value)) })}
+          title="Zoom (Ctrl/Cmd + molette)"
+        />
+      </div>
+      <div
+        className="tl-scroll"
+        ref={scroller}
+        onScroll={(e) => setScroll({ left: e.currentTarget.scrollLeft, w: e.currentTarget.clientWidth })}
+        onWheel={onWheel}
+        onPointerMove={onMove}
+        onPointerUp={onUp}
+        onPointerCancel={onUp}
+      >
+        <div className="tl-inner" style={{ width: HEADER_W + contentW }}>
+          <div className="ruler-row" style={{ height: RULER_H }}>
+            <div className="corner" style={{ width: HEADER_W }} />
+            <div className="ruler-lane" onPointerDown={onLaneDown}>
+              <Ruler zoom={zoom} scrollLeft={scroll.left} viewW={scroll.w} width={contentW} />
+              {project.markers.map((m) => (
+                <div key={m.id} className="marker" style={{ left: m.t * zoom }} title={`${m.label} — double-clic pour supprimer`}
+                  onDoubleClick={() => removeMarker(m.id)} onPointerDown={(e) => { e.stopPropagation(); player.seek(m.t); }}>
+                  <Flag size={11} fill={m.color} color={m.color} />
+                </div>
+              ))}
+            </div>
+          </div>
+          {project.tracks.map((track) => (
+            <TrackRow
+              key={track.id}
+              track={track}
+              project={project}
+              isMain={track.id === mainVideoId}
+              zoom={zoom}
+              selection={selection}
+              ghosts={ghosts}
+              assets={assets}
+              thumbs={thumbs}
+              peaks={peaks}
+              status={status}
+              dropHint={dropHint?.trackId === track.id ? dropHint.t : null}
+              laneRef={(el) => (el ? lanes.current.set(track.id, el) : lanes.current.delete(track.id))}
+              onClipDown={onClipDown}
+              onLaneDown={onLaneDown}
+              onDragOver={(e) => onDragOver(e, track)}
+              onDragLeave={() => setDropHint(null)}
+              onDrop={(e) => onDrop(e, track)}
+            />
+          ))}
+          {snapLine !== null && <div className="snap-line" style={{ left: HEADER_W + snapLine * zoom }} />}
+          <Playhead zoom={zoom} scroller={scroller} />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function TrackRow(props: {
+  track: Track;
+  project: Project;
+  isMain: boolean;
+  zoom: number;
+  selection: string[];
+  ghosts: Record<string, { start: number; trackId: string }>;
+  assets: Map<string, Asset>;
+  thumbs: Record<string, string>;
+  peaks: Record<string, number[]>;
+  status: Record<string, string>;
+  dropHint: number | null;
+  laneRef: (el: HTMLDivElement | null) => void;
+  onClipDown: (e: React.PointerEvent, clip: Clip, part: 'body' | 'start' | 'end') => void;
+  onLaneDown: (e: React.PointerEvent) => void;
+  onDragOver: (e: React.DragEvent) => void;
+  onDragLeave: () => void;
+  onDrop: (e: React.DragEvent) => void;
+}) {
+  const { track, project, zoom } = props;
+  const h = trackHeight(track, props.isMain);
+  const own = project.clips.filter((c) => {
+    const g = props.ghosts[c.id];
+    return g ? g.trackId === track.id : c.trackId === track.id;
+  });
+  const canDelete = project.tracks.filter((t) => t.kind === track.kind).length > 1;
+  return (
+    <div className={`track-row ${track.kind} ${track.locked ? 'locked' : ''} ${track.hidden ? 'hidden-track' : ''}`} style={{ height: h }}>
+      <div className="track-head" style={{ width: HEADER_W }}>
+        <input
+          className="track-name"
+          value={track.name}
+          onChange={(e) => update((p) => {
+            const t = p.tracks.find((x) => x.id === track.id);
+            if (t) t.name = e.target.value;
+          }, 'rename-' + track.id)}
+          onBlur={endMerge}
+        />
+        <div className="track-btns">
+          {track.kind === 'video' && (
+            <button className="icon-btn tiny" title={track.hidden ? 'Afficher la piste' : 'Masquer la piste'}
+              onClick={() => updateTrack(track.id, (t) => void (t.hidden = !t.hidden))}>
+              {track.hidden ? <EyeOff size={13} /> : <Eye size={13} />}
+            </button>
+          )}
+          <button className="icon-btn tiny" title={track.muted ? 'Réactiver le son' : 'Couper le son de la piste'}
+            onClick={() => updateTrack(track.id, (t) => void (t.muted = !t.muted))}>
+            {track.muted ? <VolumeX size={13} /> : <Volume2 size={13} />}
+          </button>
+          <button className="icon-btn tiny" title={track.locked ? 'Déverrouiller' : 'Verrouiller'}
+            onClick={() => updateTrack(track.id, (t) => void (t.locked = !t.locked))}>
+            {track.locked ? <Lock size={13} /> : <Unlock size={13} />}
+          </button>
+          {canDelete && (
+            <button className="icon-btn tiny danger" title="Supprimer la piste" onClick={() => removeTrack(track.id)}>
+              <X size={13} />
+            </button>
+          )}
+        </div>
+      </div>
+      <div
+        className="lane"
+        ref={props.laneRef}
+        onPointerDown={props.onLaneDown}
+        onDragOver={props.onDragOver}
+        onDragLeave={props.onDragLeave}
+        onDrop={props.onDrop}
+      >
+        {own.map((c) => (
+          <ClipView
+            key={c.id}
+            clip={c}
+            asset={c.assetId ? props.assets.get(c.assetId) : undefined}
+            zoom={zoom}
+            height={h}
+            selected={props.selection.includes(c.id)}
+            ghost={props.ghosts[c.id] ? { start: props.ghosts[c.id].start } : null}
+            thumb={c.assetId ? props.thumbs[c.assetId] : undefined}
+            peaks={c.assetId ? props.peaks[c.assetId] : undefined}
+            missing={!!c.assetId && ['missing', 'needs-permission'].includes(props.status[c.assetId])}
+            onPointerDown={props.onClipDown}
+          />
+        ))}
+        {props.dropHint !== null && <div className="drop-hint" style={{ left: props.dropHint * zoom }} />}
+      </div>
+    </div>
+  );
+}

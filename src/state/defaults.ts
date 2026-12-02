@@ -1,0 +1,136 @@
+import type {
+  Asset,
+  Clip,
+  ClipType,
+  ColorParams,
+  EffectParams,
+  Project,
+  TextStyle,
+  Track,
+  TrackKind,
+} from '../types';
+
+export const uid = (p = '') =>
+  p + Math.random().toString(36).slice(2, 8) + Date.now().toString(36).slice(-4);
+
+export const defaultColor = (): ColorParams => ({
+  exposure: 0,
+  contrast: 0,
+  saturation: 0,
+  vibrance: 0,
+  temperature: 0,
+  tint: 0,
+  highlights: 0,
+  shadows: 0,
+  hue: 0,
+  fade: 0,
+  splitShadow: '#2a6fdb',
+  splitHighlight: '#ff9a3c',
+  splitAmount: 0,
+  lutId: null,
+  lutAmount: 1,
+});
+
+export const defaultEffects = (): EffectParams => ({ blur: 0, vignette: 0, grain: 0, sharpen: 0 });
+
+export const defaultText = (content = 'Ton texte ici'): TextStyle => ({
+  content,
+  fontFamily: 'Inter',
+  fontSize: 72,
+  color: '#ffffff',
+  bold: true,
+  italic: false,
+  uppercase: false,
+  align: 'center',
+  letterSpacing: 0,
+  lineHeight: 1.15,
+  strokeColor: '#000000',
+  strokeWidth: 0,
+  shadow: 0.4,
+  shadowColor: '#000000',
+  bgColor: '#000000',
+  bgOpacity: 0,
+  bgPadding: 24,
+  bgRadius: 12,
+});
+
+export function makeTrack(kind: TrackKind, index: number): Track {
+  return {
+    id: uid('t_'),
+    kind,
+    name: kind === 'video' ? `Vidéo ${index}` : `Audio ${index}`,
+    muted: false,
+    hidden: false,
+    locked: false,
+  };
+}
+
+export function makeClip(type: ClipType, trackId: string, start: number, duration: number, asset?: Asset): Clip {
+  const names: Record<ClipType, string> = {
+    video: 'Vidéo',
+    image: 'Image',
+    audio: 'Audio',
+    text: 'Texte',
+    adjust: "Calque d'ajustement",
+  };
+  return {
+    id: uid('c_'),
+    trackId,
+    type,
+    assetId: asset?.id ?? null,
+    name: asset?.name ?? names[type],
+    start,
+    duration,
+    inPoint: 0,
+    speed: 1,
+    volume: 1,
+    muted: false,
+    fadeIn: 0,
+    fadeOut: 0,
+    transform: { x: 0, y: 0, scale: 1, rotation: 0, opacity: 1, flipH: false, flipV: false },
+    fit: 'contain',
+    crop: { left: 0, right: 0, top: 0, bottom: 0 },
+    blend: 'normal',
+    bgBlur: false,
+    color: defaultColor(),
+    filterName: null,
+    effects: defaultEffects(),
+    chroma: { enabled: false, color: '#00ff00', similarity: 0.35, smoothness: 0.1, spill: 0.3 },
+    anim: { inType: 'none', inDuration: 0.5, outType: 'none', outDuration: 0.5 },
+    transition: null,
+    keyframes: {},
+    text: type === 'text' ? defaultText() : null,
+  };
+}
+
+export const RATIOS = [
+  { id: '16:9', label: '16:9 · YouTube', w: 1920, h: 1080 },
+  { id: '9:16', label: '9:16 · TikTok / Reels / Shorts', w: 1080, h: 1920 },
+  { id: '1:1', label: '1:1 · Carré', w: 1080, h: 1080 },
+  { id: '4:5', label: '4:5 · Post Instagram', w: 1080, h: 1350 },
+  { id: '21:9', label: '21:9 · Cinéma', w: 2560, h: 1080 },
+  { id: '4:3', label: '4:3 · Rétro', w: 1440, h: 1080 },
+];
+
+export function makeProject(name = 'Mon vlog'): Project {
+  const now = Date.now();
+  const v2 = makeTrack('video', 2);
+  const v1 = makeTrack('video', 1);
+  const a1 = makeTrack('audio', 1);
+  const a2 = makeTrack('audio', 2);
+  return {
+    id: uid('p_'),
+    name,
+    width: 1920,
+    height: 1080,
+    fps: 30,
+    background: '#000000',
+    // Ordre d'affichage : la piste du haut est dessinée par-dessus les autres.
+    tracks: [v2, v1, a1, a2],
+    clips: [],
+    assets: [],
+    markers: [],
+    createdAt: now,
+    updatedAt: now,
+  };
+}

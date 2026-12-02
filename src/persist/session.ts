@@ -1,0 +1,240 @@
+// Cycle de vie du projet : chargement au démarrage, sauvegarde automatique,
+// import de médias, gestion de plusieurs projets.
+
+import type { Asset, Project } from '../types';
+import { loadProject, toast, update, useEditor } from '../state/store';
+import { makeProject } from '../state/defaults';
+import { projectDuration } from '../engine/timeline';
+import { forgetFile, registerFile, setPeaks, setStatus, setThumb, useMedia } from '../media/registry';
+import { computePeaks, importOne, type Incoming } from '../media/importer';
+import {
+  deleteFile,
+  deleteProject,
+  lastProjectId,
+  loadFile,
+  loadMeta,
+  loadProjectById,
+  saveFile,
+  saveProject,
+} from './db';
+import { player } from '../engine/player';
+
+const pendingHandles = new Map<string, FileSystemFileHandle>();
+
+async function restoreMedia(p: Project) {
+  pendingHandles.clear();
+  await Promise.all(
+    p.assets.map(async (a) => {
+      setStatus(a.id, 'loading');
+      const meta = await loadMeta(a.id).catch(() => undefined);
+      if (meta?.thumb) setThumb(a.id, meta.thumb);
+      if (meta?.peaks) setPeaks(a.id, meta.peaks);
+      const { file, needsPermission } = await loadFile(a.id).catch(() => ({ file: null, needsPermission: undefined }));
+      if (file) {
+        registerFile(a.id, file);
+        if (!meta?.peaks && (a.kind === 'audio' || (a.kind === 'video' && a.hasAudio))) computePeaks(a.id, file);
+      } else if (needsPermission) {
+        pendingHandles.set(a.id, needsPermission);
+        setStatus(a.id, 'needs-permission');
+      } else setStatus(a.id, 'missing');
+    }),
+  );
+}
+
+export const needsPermission = () => pendingHandles.size > 0;
+
+/** Redemande l'accès aux fichiers (Chrome/Edge) — doit être appelé depuis un clic. */
+export async function reconnectMedia() {
+  for (const [id, h] of [...pendingHandles]) {
+    const hh = h as FileSystemFileHandle & { requestPermission?: (o: { mode: 'read' }) => Promise<PermissionState> };
+    try {
+      const perm = hh.requestPermission ? await hh.requestPermission({ mode: 'read' }) : 'granted';
+      if (perm === 'granted') {
+        registerFile(id, await h.getFile());
+        pendingHandles.delete(id);
+      }
+    } catch {
+      setStatus(id, 'missing');
+      pendingHandles.delete(id);
+    }
+  }
+  player.invalidate();
+}
+
+/** Remplace un média introuvable par un fichier choisi par l'utilisateur. */
+export async function relinkAsset(id: string, file: File) {
+  registerFile(id, file);
+  await saveFile(id, file);
+  player.invalidate();
+}
+
+export async function boot() {
+  try {
+    const id = await lastProjectId();
+    const p = id ? await loadProjectById(id) : undefined;
+    if (p) {
+      loadProject(migrate(p));
+      await restoreMedia(p);
+    }
+  } catch (e) {
+    console.warn('Restauration impossible', e);
+  }
+  startAutosave();
+}
+
+/** Complète les anciens projets avec les champs ajoutés dans les nouvelles versions. */
+function migrate(p: Project): Project {
+  return { ...p, markers: p.markers ?? [] };
+}
+
+let saveTimer = 0;
+let autosaveStarted = false;
+
+function startAutosave() {
+  if (autosaveStarted) return;
+  autosaveStarted = true;
+  let last = useEditor.getState().project;
+  useEditor.subscribe((s) => {
+    if (s.project === last) return;
+    last = s.project;
+    clearTimeout(saveTimer);
+    saveTimer = window.setTimeout(() => saveNow(), 800);
+  });
+}
+
+export async function saveNow() {
+  const p = useEditor.getState().project;
+  const firstVisual = p.assets.find((a) => a.kind === 'video' || a.kind === 'image');
+  try {
+    await saveProject(p, {
+      id: p.id,
+      name: p.name,
+      updatedAt: p.updatedAt,
+      duration: projectDuration(p),
+      thumb: firstVisual ? useMedia.getState().thumbs[firstVisual.id] : undefined,
+    });
+  } catch (e) {
+    console.warn('Sauvegarde impossible', e);
+  }
+}
+
+export async function newProject() {
+  await saveNow();
+  const p = makeProject();
+  loadProject(p);
+  await saveNow();
+}
+
+export async function openProject(id: string) {
+  await saveNow();
+  const p = await loadProjectById(id);
+  if (!p) return;
+  loadProject(migrate(p));
+  await restoreMedia(p);
+  player.invalidate();
+}
+
+export async function removeProject(id: string) {
+  const p = await loadProjectById(id);
+  if (p) await Promise.all(p.assets.map((a) => deleteFile(a.id)));
+  await deleteProject(id);
+  if (useEditor.getState().project.id === id) {
+    loadProject(makeProject());
+    await saveNow();
+  }
+}
+
+export async function importFiles(items: Incoming[]) {
+  if (!items.length) return [];
+  toast(`Import de ${items.length} fichier(s)…`);
+  const assets: Asset[] = [];
+  for (const it of items) {
+    const a = await importOne(it);
+    if (a) assets.push(a);
+    else toast(`Format non reconnu : ${it.file.name}`, 'error');
+  }
+  if (assets.length) {
+    update((p) => {
+      p.assets.push(...assets);
+    });
+    const unsupported = assets.filter((a) => useMedia.getState().status[a.id] === 'unsupported');
+    if (unsupported.length) {
+      toast(
+        `Ton navigateur ne sait pas lire : ${unsupported.map((a) => a.name).join(', ')}. Essaie Chrome ou Safari à jour.`,
+        'error',
+      );
+    } else toast(`${assets.length} média(s) importé(s)`);
+  }
+  return assets;
+}
+
+export function removeAsset(id: string) {
+  update((p) => {
+    p.assets = p.assets.filter((a) => a.id !== id);
+    p.clips = p.clips.filter((c) => c.assetId !== id);
+    for (const c of p.clips) if (c.color.lutId === id) c.color.lutId = null;
+  });
+  forgetFile(id);
+  deleteFile(id);
+}
+
+/** Ouvre le sélecteur de fichiers. Utilise l'API d'accès aux fichiers si disponible (pas de copie). */
+export async function pickFiles(accept?: 'media' | 'audio' | 'lut'): Promise<Incoming[]> {
+  const w = window as unknown as {
+    showOpenFilePicker?: (o: unknown) => Promise<FileSystemFileHandle[]>;
+  };
+  const types =
+    accept === 'lut'
+      ? [{ description: 'LUT', accept: { 'application/octet-stream': ['.cube'] } }]
+      : accept === 'audio'
+        ? [{ description: 'Audio', accept: { 'audio/*': ['.mp3', '.wav', '.m4a', '.aac', '.ogg', '.opus', '.flac', '.aiff'] } }]
+        : [
+            {
+              description: 'Vidéos, photos, sons',
+              accept: {
+                'video/*': ['.mp4', '.mov', '.m4v', '.webm', '.mkv'],
+                'image/*': ['.png', '.jpg', '.jpeg', '.webp', '.gif', '.avif'],
+                'audio/*': ['.mp3', '.wav', '.m4a', '.aac', '.ogg', '.opus', '.flac'],
+              },
+            },
+          ];
+  if (w.showOpenFilePicker) {
+    try {
+      const handles = await w.showOpenFilePicker({ multiple: true, types, excludeAcceptAllOption: false });
+      return Promise.all(handles.map(async (handle) => ({ file: await handle.getFile(), handle })));
+    } catch (e) {
+      if ((e as Error).name === 'AbortError') return [];
+    }
+  }
+  return new Promise((resolve) => {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.multiple = true;
+    input.accept = accept === 'lut' ? '.cube' : accept === 'audio' ? 'audio/*' : 'video/*,image/*,audio/*';
+    input.onchange = () => resolve(Array.from(input.files ?? []).map((file) => ({ file })));
+    input.click();
+  });
+}
+
+/** Récupère les fichiers d'un glisser-déposer (avec « handle » si possible). */
+export async function filesFromDrop(dt: DataTransfer): Promise<Incoming[]> {
+  const items = Array.from(dt.items).filter((i) => i.kind === 'file');
+  const out: Incoming[] = [];
+  const withHandle = items.map((i) =>
+    (i as DataTransferItem & { getAsFileSystemHandle?: () => Promise<FileSystemHandle | null> }).getAsFileSystemHandle?.(),
+  );
+  const files = items.map((i) => i.getAsFile());
+  for (let i = 0; i < items.length; i++) {
+    const f = files[i];
+    if (!f) continue;
+    let handle: FileSystemFileHandle | undefined;
+    try {
+      const h = await withHandle[i];
+      if (h && h.kind === 'file') handle = h as FileSystemFileHandle;
+    } catch {
+      /* pas de handle */
+    }
+    out.push({ file: f, handle });
+  }
+  return out;
+}

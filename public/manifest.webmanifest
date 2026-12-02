@@ -1,0 +1,9 @@
+{
+  "name": "Atelier — montage vidéo",
+  "short_name": "Atelier",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#0e0f13",
+  "theme_color": "#0e0f13",
+  "icons": [{ "src": "./favicon.svg", "sizes": "any", "type": "image/svg+xml" }]
+}

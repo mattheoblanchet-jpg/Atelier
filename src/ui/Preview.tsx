@@ -1,0 +1,159 @@
+// Fenêtre d'aperçu : rendu WebGL en direct, transport, et déplacement direct des éléments.
+
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { ChevronFirst, ChevronLast, Maximize2, Pause, Play, StepBack, StepForward } from 'lucide-react';
+import { useEditor, endMerge } from '../state/store';
+import { player } from '../engine/player';
+import { fmtTime, getProp, projectDuration } from '../engine/timeline';
+import { setAnimProp } from '../state/actions';
+
+export function Preview() {
+  const wrap = useRef<HTMLDivElement>(null);
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const project = useEditor((s) => s.project);
+  const playing = useEditor((s) => s.playing);
+  const selection = useEditor((s) => s.selection);
+  const [box, setBox] = useState({ w: 640, h: 360 });
+  const [quality, setQuality] = useState<'full' | 'half'>('full');
+  const drag = useRef<{ x0: number; y0: number; key: string; orig: Record<string, { x: number; y: number }> } | null>(null);
+
+  useEffect(() => {
+    if (!canvas.current) return;
+    player.attach(canvas.current);
+    return () => player.detach();
+  }, []);
+
+  useLayoutEffect(() => {
+    const el = wrap.current;
+    if (!el) return;
+    const ro = new ResizeObserver(() => {
+      const r = el.getBoundingClientRect();
+      const ar = project.width / project.height;
+      let w = r.width - 16;
+      let h = w / ar;
+      if (h > r.height - 16) {
+        h = r.height - 16;
+        w = h * ar;
+      }
+      setBox({ w: Math.max(50, Math.floor(w)), h: Math.max(50, Math.floor(h)) });
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [project.width, project.height]);
+
+  useEffect(() => {
+    const dpr = Math.min(2, window.devicePixelRatio || 1) * (quality === 'half' ? 0.5 : 1);
+    const k = Math.min(1, (box.w * dpr) / project.width);
+    player.resize(Math.max(2, Math.round(project.width * k)), Math.max(2, Math.round(project.height * k)));
+  }, [box, project.width, project.height, quality]);
+
+  const movable = project.clips.filter((c) => selection.includes(c.id) && c.type !== 'audio' && c.type !== 'adjust');
+
+  const onDown = (e: React.PointerEvent) => {
+    if (!movable.length) return;
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    const t = useEditor.getState().time;
+    const orig: Record<string, { x: number; y: number }> = {};
+    for (const c of movable) orig[c.id] = { x: getProp(c, 'x', t - c.start), y: getProp(c, 'y', t - c.start) };
+    drag.current = { x0: e.clientX, y0: e.clientY, key: 'drag-preview-' + Date.now(), orig };
+  };
+
+  const onMove = (e: React.PointerEvent) => {
+    const d = drag.current;
+    if (!d) return;
+    const t = useEditor.getState().time;
+    const dx = (e.clientX - d.x0) / box.w;
+    const dy = (e.clientY - d.y0) / box.h;
+    const local: Record<string, number> = {};
+    for (const c of movable) local[c.id] = t - c.start;
+    for (const c of movable) {
+      const snapC = (v: number) => (Math.abs(v) < 0.012 ? 0 : v);
+      setAnimProp([c.id], 'x', snapC(d.orig[c.id].x + dx), local, d.key + 'x');
+      setAnimProp([c.id], 'y', snapC(d.orig[c.id].y + dy), local, d.key + 'x');
+    }
+  };
+
+  const onUp = () => {
+    drag.current = null;
+    endMerge();
+  };
+
+  const onWheel = (e: React.WheelEvent) => {
+    if (!movable.length) return;
+    const t = useEditor.getState().time;
+    const local: Record<string, number> = {};
+    for (const c of movable) local[c.id] = t - c.start;
+    for (const c of movable) {
+      const s = getProp(c, 'scale', t - c.start);
+      setAnimProp([c.id], 'scale', Math.max(0.05, Math.min(10, s * Math.exp(-e.deltaY * 0.0015))), local, 'wheel-scale-' + c.id);
+    }
+  };
+
+  const duration = projectDuration(project);
+
+  return (
+    <div className="preview">
+      <div className="preview-stage" ref={wrap}>
+        <div className="canvas-frame" style={{ width: box.w, height: box.h }}>
+          <canvas
+            ref={canvas}
+            style={{ width: box.w, height: box.h, cursor: movable.length ? 'move' : 'default' }}
+            onPointerDown={onDown}
+            onPointerMove={onMove}
+            onPointerUp={onUp}
+            onPointerCancel={onUp}
+            onWheel={onWheel}
+            onDoubleClick={() => canvas.current?.requestFullscreen?.()}
+          />
+          {player.error && <div className="preview-error">{player.error}</div>}
+          {!project.clips.length && (
+            <div className="preview-empty">
+              <strong>Glisse tes vidéos ici</strong>
+              <span>ou clique sur « Importer » à gauche</span>
+            </div>
+          )}
+        </div>
+      </div>
+      <div className="transport">
+        <div className="transport-left">
+          <TimeCode fps={project.fps} />
+          <span className="muted"> / {fmtTime(duration, project.fps, true)}</span>
+        </div>
+        <div className="transport-mid">
+          <button className="icon-btn" title="Début (Début)" onClick={() => player.seek(0)}>
+            <ChevronFirst size={18} />
+          </button>
+          <button className="icon-btn" title="Image précédente (←)" onClick={() => player.seek(useEditor.getState().time - 1 / project.fps)}>
+            <StepBack size={18} />
+          </button>
+          <button className="play-btn" title="Lecture / pause (Espace)" onClick={() => player.toggle()}>
+            {playing ? <Pause size={20} fill="currentColor" /> : <Play size={20} fill="currentColor" />}
+          </button>
+          <button className="icon-btn" title="Image suivante (→)" onClick={() => player.seek(useEditor.getState().time + 1 / project.fps)}>
+            <StepForward size={18} />
+          </button>
+          <button className="icon-btn" title="Fin (Fin)" onClick={() => player.seek(duration)}>
+            <ChevronLast size={18} />
+          </button>
+        </div>
+        <div className="transport-right">
+          <button
+            className="chip"
+            title="Qualité de l'aperçu (n'affecte pas l'export)"
+            onClick={() => setQuality(quality === 'full' ? 'half' : 'full')}
+          >
+            {quality === 'full' ? 'Aperçu HD' : 'Aperçu rapide'}
+          </button>
+          <button className="icon-btn" title="Plein écran" onClick={() => canvas.current?.requestFullscreen?.()}>
+            <Maximize2 size={16} />
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function TimeCode({ fps }: { fps: number }) {
+  const t = useEditor((s) => s.time);
+  return <span className="timecode">{fmtTime(t, fps, true)}</span>;
+}

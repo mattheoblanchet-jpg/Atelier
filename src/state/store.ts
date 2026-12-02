@@ -1,0 +1,109 @@
+// État global de l'éditeur, avec historique annuler / rétablir.
+
+import { create } from 'zustand';
+import { produce, type Draft } from 'immer';
+import type { Project } from '../types';
+import { makeProject } from './defaults';
+
+export type LeftTab = 'media' | 'audio' | 'text' | 'effects' | 'transitions';
+
+interface EditorState {
+  project: Project;
+  past: Project[];
+  future: Project[];
+  mergeKey: string | null;
+  mergeAt: number;
+  selection: string[];
+  time: number;
+  playing: boolean;
+  /** Pixels par seconde dans la timeline. */
+  zoom: number;
+  snapping: boolean;
+  leftTab: LeftTab;
+  toast: { id: number; text: string; kind: 'info' | 'error' } | null;
+  exportOpen: boolean;
+}
+
+export const useEditor = create<EditorState>(() => ({
+  project: makeProject(),
+  past: [],
+  future: [],
+  mergeKey: null,
+  mergeAt: 0,
+  selection: [],
+  time: 0,
+  playing: false,
+  zoom: 60,
+  snapping: true,
+  leftTab: 'media',
+  toast: null,
+  exportOpen: false,
+}));
+
+const HISTORY_MAX = 200;
+
+/**
+ * Modifie le projet. `mergeKey` regroupe les modifications rapides successives
+ * (glisser un curseur, déplacer un clip) en une seule étape d'historique.
+ */
+export function update(fn: (p: Draft<Project>) => void, mergeKey?: string) {
+  const s = useEditor.getState();
+  const next = produce(s.project, (d) => {
+    fn(d);
+    d.updatedAt = Date.now();
+  });
+  if (next === s.project) return;
+  const now = performance.now();
+  const merge = mergeKey != null && mergeKey === s.mergeKey && now - s.mergeAt < 1500;
+  useEditor.setState({
+    project: next,
+    past: merge ? s.past : [...s.past.slice(-HISTORY_MAX + 1), s.project],
+    future: [],
+    mergeKey: mergeKey ?? null,
+    mergeAt: now,
+  });
+}
+
+/** Termine un regroupement en cours : la prochaine modification créera une nouvelle étape. */
+export const endMerge = () => useEditor.setState({ mergeKey: null });
+
+export function undo() {
+  const s = useEditor.getState();
+  const prev = s.past[s.past.length - 1];
+  if (!prev) return;
+  useEditor.setState({
+    project: prev,
+    past: s.past.slice(0, -1),
+    future: [s.project, ...s.future],
+    mergeKey: null,
+    selection: s.selection.filter((id) => prev.clips.some((c) => c.id === id)),
+  });
+}
+
+export function redo() {
+  const s = useEditor.getState();
+  const next = s.future[0];
+  if (!next) return;
+  useEditor.setState({
+    project: next,
+    past: [...s.past, s.project],
+    future: s.future.slice(1),
+    mergeKey: null,
+    selection: s.selection.filter((id) => next.clips.some((c) => c.id === id)),
+  });
+}
+
+export function loadProject(p: Project) {
+  useEditor.setState({ project: p, past: [], future: [], selection: [], time: 0, playing: false, mergeKey: null });
+}
+
+let toastId = 0;
+export function toast(text: string, kind: 'info' | 'error' = 'info') {
+  const id = ++toastId;
+  useEditor.setState({ toast: { id, text, kind } });
+  setTimeout(() => {
+    if (useEditor.getState().toast?.id === id) useEditor.setState({ toast: null });
+  }, kind === 'error' ? 6000 : 3000);
+}
+
+export const select = (ids: string[]) => useEditor.setState({ selection: ids });
