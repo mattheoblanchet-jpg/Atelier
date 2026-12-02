@@ -1,7 +1,9 @@
 import type {
   Asset,
   Clip,
+  ClipAnim,
   ClipType,
+  Mask,
   ColorParams,
   EffectParams,
   Project,
@@ -95,11 +97,51 @@ export function makeClip(type: ClipType, trackId: string, start: number, duratio
     color: defaultColor(),
     filterName: null,
     effects: defaultEffects(),
+    fx: [],
+    mask: defaultMask(),
     chroma: { enabled: false, color: '#00ff00', similarity: 0.35, smoothness: 0.1, spill: 0.3 },
-    anim: { inType: 'none', inDuration: 0.5, outType: 'none', outDuration: 0.5 },
+    anim: defaultAnim(),
     transition: null,
     keyframes: {},
     text: type === 'text' ? defaultText() : null,
+    hold: false,
+  };
+}
+
+export const defaultMask = (): Mask => ({
+  type: 'none',
+  x: 0,
+  y: 0,
+  w: 0.6,
+  h: 0.6,
+  rotation: 0,
+  feather: 0.05,
+  roundness: 0,
+  invert: false,
+});
+
+export const defaultAnim = (): ClipAnim => ({
+  inType: 'none',
+  inDuration: 0.5,
+  outType: 'none',
+  outDuration: 0.5,
+  loopType: 'none',
+  loopSpeed: 1,
+  loopAmount: 1,
+});
+
+/** Complète un clip enregistré par une ancienne version avec les nouveaux champs. */
+export function upgradeClip(c: Clip): Clip {
+  const base = makeClip(c.type, c.trackId, c.start, c.duration);
+  return {
+    ...base,
+    ...c,
+    fx: c.fx ?? [],
+    mask: { ...defaultMask(), ...(c.mask ?? {}) },
+    anim: { ...defaultAnim(), ...(c.anim ?? {}) },
+    color: { ...defaultColor(), ...c.color },
+    effects: { ...defaultEffects(), ...c.effects },
+    hold: c.hold ?? false,
   };
 }
 

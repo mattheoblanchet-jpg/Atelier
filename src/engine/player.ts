@@ -206,7 +206,7 @@ class Player {
       const dur = isFinite(el.duration) ? el.duration : Infinity;
       const rate = Math.min(16, Math.max(0.0625, c.speed));
       if (el.playbackRate !== rate) el.playbackRate = rate;
-      if (playing && inside && target < dur - 0.01) {
+      if (playing && inside && !c.hold && target < dur - 0.01) {
         if (el.paused) {
           el.currentTime = target;
           el.play().catch(() => undefined);
@@ -269,10 +269,17 @@ class Player {
     });
   };
 
-  /** Capture l'image courante de l'aperçu (pour les vignettes de projet). */
-  snapshot(): string | null {
+  /** Capture l'image courante de l'aperçu (JPEG), réduite à `maxW` pixels de large. */
+  snapshot(maxW = 1280): string | null {
+    const c = this.canvas;
+    if (!c) return null;
     try {
-      return this.canvas?.toDataURL('image/jpeg', 0.7) ?? null;
+      const k = Math.min(1, maxW / c.width);
+      const out = document.createElement('canvas');
+      out.width = Math.max(1, Math.round(c.width * k));
+      out.height = Math.max(1, Math.round(c.height * k));
+      out.getContext('2d')!.drawImage(c, 0, 0, out.width, out.height);
+      return out.toDataURL('image/jpeg', 0.85);
     } catch {
       return null;
     }

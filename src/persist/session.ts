@@ -3,7 +3,7 @@
 
 import type { Asset, Project } from '../types';
 import { loadProject, toast, update, useEditor } from '../state/store';
-import { makeProject } from '../state/defaults';
+import { makeProject, upgradeClip } from '../state/defaults';
 import { projectDuration } from '../engine/timeline';
 import { forgetFile, registerFile, setPeaks, setStatus, setThumb, useMedia } from '../media/registry';
 import { computePeaks, importOne, type Incoming } from '../media/importer';
@@ -18,6 +18,7 @@ import {
   saveProject,
 } from './db';
 import { player } from '../engine/player';
+import { registerFontFile } from '../media/fonts';
 
 const pendingHandles = new Map<string, FileSystemFileHandle>();
 
@@ -32,6 +33,7 @@ async function restoreMedia(p: Project) {
       const { file, needsPermission } = await loadFile(a.id).catch(() => ({ file: null, needsPermission: undefined }));
       if (file) {
         registerFile(a.id, file);
+        if (a.kind === 'font') await registerFontFile(a.name, file).catch(() => undefined);
         if (!meta?.peaks && (a.kind === 'audio' || (a.kind === 'video' && a.hasAudio))) computePeaks(a.id, file);
       } else if (needsPermission) {
         pendingHandles.set(a.id, needsPermission);
@@ -84,7 +86,7 @@ export async function boot() {
 
 /** Complète les anciens projets avec les champs ajoutés dans les nouvelles versions. */
 function migrate(p: Project): Project {
-  return { ...p, markers: p.markers ?? [] };
+  return { ...p, markers: p.markers ?? [], clips: p.clips.map(upgradeClip) };
 }
 
 let saveTimer = 0;
@@ -179,13 +181,15 @@ export function removeAsset(id: string) {
 }
 
 /** Ouvre le sélecteur de fichiers. Utilise l'API d'accès aux fichiers si disponible (pas de copie). */
-export async function pickFiles(accept?: 'media' | 'audio' | 'lut'): Promise<Incoming[]> {
+export async function pickFiles(accept?: 'media' | 'audio' | 'lut' | 'font'): Promise<Incoming[]> {
   const w = window as unknown as {
     showOpenFilePicker?: (o: unknown) => Promise<FileSystemFileHandle[]>;
   };
   const types =
     accept === 'lut'
       ? [{ description: 'LUT', accept: { 'application/octet-stream': ['.cube'] } }]
+      : accept === 'font'
+      ? [{ description: 'Polices', accept: { 'font/*': ['.ttf', '.otf', '.woff', '.woff2'] } }]
       : accept === 'audio'
         ? [{ description: 'Audio', accept: { 'audio/*': ['.mp3', '.wav', '.m4a', '.aac', '.ogg', '.opus', '.flac', '.aiff'] } }]
         : [
@@ -210,7 +214,7 @@ export async function pickFiles(accept?: 'media' | 'audio' | 'lut'): Promise<Inc
     const input = document.createElement('input');
     input.type = 'file';
     input.multiple = true;
-    input.accept = accept === 'lut' ? '.cube' : accept === 'audio' ? 'audio/*' : 'video/*,image/*,audio/*';
+    input.accept = accept === 'lut' ? '.cube' : accept === 'font' ? '.ttf,.otf,.woff,.woff2' : accept === 'audio' ? 'audio/*' : 'video/*,image/*,audio/*';
     input.onchange = () => resolve(Array.from(input.files ?? []).map((file) => ({ file })));
     input.click();
   });

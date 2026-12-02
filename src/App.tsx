@@ -5,8 +5,9 @@ import { Preview } from './ui/Preview';
 import { Inspector } from './ui/Inspector';
 import { Timeline } from './ui/Timeline';
 import { ExportDialog } from './ui/ExportDialog';
+import { AssistantPanel } from './ui/AssistantPanel';
 import { redo, undo, useEditor } from './state/store';
-import { addMarker, copyClips, deleteClips, duplicateClips, pasteClips, splitAt } from './state/actions';
+import { addMarker, copyClips, deleteClips, duplicateClips, freezeFrame, pasteClips, splitAt } from './state/actions';
 import { player } from './engine/player';
 import { projectDuration } from './engine/timeline';
 import { boot, filesFromDrop, importFiles, needsPermission, reconnectMedia } from './persist/session';
@@ -69,6 +70,7 @@ function useShortcuts() {
       } else if (key === 'home') player.seek(0);
       else if (key === 'end') player.seek(projectDuration(s.project));
       else if (key === 'm' && !mod) addMarker(s.time);
+      else if (key === 'f' && !mod) freezeFrame(s.time);
       else if (key === 'n' && !mod) useEditor.setState({ snapping: !s.snapping });
       else if ((key === '+' || key === '=') && !mod) useEditor.setState({ zoom: Math.min(800, s.zoom * 1.25) });
       else if (key === '-' && !mod) useEditor.setState({ zoom: Math.max(2, s.zoom / 1.25) });
@@ -81,6 +83,7 @@ function useShortcuts() {
 
 export function App() {
   const exportOpen = useEditor((s) => s.exportOpen);
+  const assistantOpen = useEditor((s) => s.assistantOpen);
   const toast = useEditor((s) => s.toast);
   const [ready, setReady] = useState(false);
   const [dragging, setDragging] = useState(false);
@@ -141,6 +144,7 @@ export function App() {
         <LeftPanel />
         <Preview />
         <Inspector />
+        {assistantOpen && <AssistantPanel />}
       </div>
       <div className="resizer" onPointerDown={startResize} title="Glisser pour redimensionner" />
       <Timeline />

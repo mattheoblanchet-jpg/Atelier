@@ -5,6 +5,7 @@ import type { Asset, AssetKind } from '../types';
 import { uid } from '../state/defaults';
 import { PEAKS_PER_SEC, registerFile, setPeaks, setStatus, setThumb, useMedia } from './registry';
 import { saveFile, saveMeta } from '../persist/db';
+import { registerFontFile } from './fonts';
 
 const VIDEO_EXT = /\.(mp4|m4v|mov|webm|mkv|avi|3gp|mts|m2ts|hevc)$/i;
 const AUDIO_EXT = /\.(mp3|wav|m4a|aac|ogg|oga|opus|flac|aif|aiff|caf|weba)$/i;
@@ -12,6 +13,7 @@ const IMAGE_EXT = /\.(png|jpe?g|gif|webp|avif|bmp|svg|heic|heif)$/i;
 
 export function detectKind(f: File): AssetKind | null {
   if (/\.cube$/i.test(f.name)) return 'lut';
+  if (/\.(ttf|otf|woff2?)$/i.test(f.name) || f.type.startsWith('font/')) return 'font';
   if (f.type.startsWith('video/') || VIDEO_EXT.test(f.name)) return 'video';
   if (f.type.startsWith('audio/') || AUDIO_EXT.test(f.name)) return 'audio';
   if (f.type.startsWith('image/') || IMAGE_EXT.test(f.name)) return 'image';
@@ -183,6 +185,8 @@ export async function importOne({ file, handle }: Incoming): Promise<Asset | nul
         asset.duration = info.duration;
       }
       computePeaks(id, file);
+    } else if (kind === 'font') {
+      await registerFontFile(asset.name, file);
     } else if (kind === 'image') {
       const bm = await createImageBitmap(file);
       asset.width = bm.width;

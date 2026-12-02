@@ -1,13 +1,40 @@
-// Transforme la timeline à l'instant t en opérations de dessin pour le compositeur.
+// Transforme la timeline à l'instant t en éléments de dessin pour le compositeur.
 // Utilisé à l'identique par l'aperçu et par l'export : ce que tu vois est ce que tu exportes.
 
-import type { Clip, Project } from '../types';
-import { Compositor, type DrawOp, type TexInfo } from './compositor';
-import { buildLayers, getProp, type Layer } from './timeline';
+import type { Clip, MaskType, Project } from '../types';
+import { Compositor, type DrawItem, type DrawOp, type EffectPass, type TexInfo } from './compositor';
+import { buildFrame, getProp, type Layer } from './timeline';
 import { renderText } from './text';
 import { getBitmapSync, getLutSync } from '../media/registry';
+import { EFFECTS_BY_ID, effectShader } from './effects';
+import { getTransitionSync, transitionParams, transitionShader } from './gltransitions';
 
 export type VideoFrameSource = { source: TexImageSource; w: number; h: number } | null;
+
+const MASK_IDS: Record<MaskType, number> = { none: 0, rect: 1, ellipse: 2, linear: 3, mirror: 4, star: 5, heart: 6 };
+const shaderCache = new Map<string, string>();
+
+function effectSource(type: string): string | null {
+  const cached = shaderCache.get('fx:' + type);
+  if (cached) return cached;
+  const def = EFFECTS_BY_ID.get(type);
+  if (!def) return null;
+  const src = effectShader(def);
+  shaderCache.set('fx:' + type, src);
+  return src;
+}
+
+export function effectPasses(c: Clip, localT: number): EffectPass[] {
+  const out: EffectPass[] = [];
+  for (const e of c.fx ?? []) {
+    if (!e.enabled) continue;
+    const def = EFFECTS_BY_ID.get(e.type);
+    const source = effectSource(e.type);
+    if (!def || !source) continue;
+    out.push({ key: 'fx:' + e.type, source, params: def.params.map((p) => e.params[p.k] ?? p.def), time: Math.max(0, localT) });
+  }
+  return out;
+}
 
 export class FrameRenderer {
   private tex = new Map<string, TexInfo & { key?: string }>();
@@ -23,16 +50,6 @@ export class FrameRenderer {
     return t;
   }
 
-  /** Libère les textures des clips qui n'existent plus. */
-  prune(keep: Set<string>) {
-    for (const [id, t] of this.tex) {
-      if (!keep.has(id)) {
-        this.comp.deleteTexture(t.tex);
-        this.tex.delete(id);
-      }
-    }
-  }
-
   private sourceFor(layer: Layer, videoFrame: (l: Layer) => VideoFrameSource | 'keep'): TexInfo | null {
     const c = layer.clip;
     const W = this.comp.canvas.width;
@@ -40,8 +57,7 @@ export class FrameRenderer {
     if (c.type === 'video') {
       const t = this.texFor('v:' + c.id);
       const f = videoFrame(layer);
-      if (f === 'keep') return t.w ? t : null;
-      if (!f) return t.w ? t : null;
+      if (f === 'keep' || !f) return t.w ? t : null;
       this.comp.upload(t.tex, f.source);
       t.w = f.w;
       t.h = f.h;
@@ -60,7 +76,7 @@ export class FrameRenderer {
     }
     if (c.type === 'text' && c.text) {
       const scale = Math.min(W, H) / 1080;
-      const r = renderText(c.id, c.text, scale, layer.fx.reveal);
+      const r = renderText(c.id, c.text, scale, layer.fx.reveal, layer.fx.text);
       const t = this.texFor('t:' + c.id);
       if (t.key !== r.key) {
         this.comp.upload(t.tex, r.canvas);
@@ -80,80 +96,116 @@ export class FrameRenderer {
     if (lut) this.comp.setLut(id, lut.size, lut.data);
   }
 
-  render(p: Project, t: number, videoFrame: (l: Layer) => VideoFrameSource | 'keep') {
+  /** Construit l'opération de dessin d'un calque (null s'il n'y a rien à dessiner). */
+  private opFor(layer: Layer, videoFrame: (l: Layer) => VideoFrameSource | 'keep'): DrawOp | null {
     const W = this.comp.canvas.width;
     const H = this.comp.canvas.height;
-    const ops: DrawOp[] = [];
-    for (const layer of buildLayers(p, t)) {
-      const c = layer.clip;
-      const fx = layer.fx;
-      this.ensureLut(c);
-      const lt = Math.min(Math.max(layer.localT, 0), c.duration);
-      const opacity = Math.max(0, Math.min(1, getProp(c, 'opacity', lt) * fx.opacity));
-      const common = {
-        opacity,
-        blend: c.blend,
-        grade: c.color,
-        blur: Math.min(1, c.effects.blur + fx.blur),
-        vignette: c.effects.vignette,
-        grain: c.effects.grain,
-        sharpen: c.effects.sharpen,
-        chroma: c.chroma,
-        dim: fx.dim,
-        dimColor: fx.dimColor,
-        wipe: fx.wipe,
+    const c = layer.clip;
+    const fx = layer.fx;
+    this.ensureLut(c);
+    const lt = Math.min(Math.max(layer.localT, 0), c.duration);
+    const opacity = Math.max(0, Math.min(1, getProp(c, 'opacity', lt) * fx.opacity));
+    const common = {
+      opacity,
+      blend: c.blend,
+      grade: c.color,
+      blur: Math.min(1, c.effects.blur + fx.blur),
+      vignette: c.effects.vignette,
+      grain: c.effects.grain,
+      sharpen: c.effects.sharpen,
+      chroma: c.chroma,
+      dim: fx.dim,
+      dimColor: fx.dimColor,
+      wipe: fx.wipe,
+      effects: effectPasses(c, layer.localT),
+    };
+    if (c.type === 'adjust') {
+      return {
+        ...common, kind: 'adjust', cx: 0, cy: 0, w: W, h: H, rotation: 0, uvRect: [0, 0, 1, 1],
+        flipH: false, flipV: false, bgBlur: false,
       };
-      if (c.type === 'adjust') {
-        ops.push({
-          ...common, kind: 'adjust', cx: 0, cy: 0, w: W, h: H, rotation: 0, uvRect: [0, 0, 1, 1],
-          flipH: false, flipV: false, bgBlur: false,
-        });
+    }
+    if (opacity <= 0.001) return null;
+    const src = this.sourceFor(layer, videoFrame);
+    if (!src || !src.w) return null;
+    const scale = getProp(c, 'scale', lt) * fx.scale;
+    const rot = ((getProp(c, 'rotation', lt) + fx.rotation) * Math.PI) / 180;
+    const x = getProp(c, 'x', lt) + fx.dx;
+    const y = getProp(c, 'y', lt) + fx.dy;
+    let fullW: number;
+    let fullH: number;
+    if (c.type === 'text') {
+      fullW = src.w * scale;
+      fullH = src.h * scale;
+    } else if (c.fit === 'fill') {
+      fullW = W * scale;
+      fullH = H * scale;
+    } else {
+      const k = c.fit === 'cover' ? Math.max(W / src.w, H / src.h) : Math.min(W / src.w, H / src.h);
+      fullW = src.w * k * scale;
+      fullH = src.h * k * scale;
+    }
+    fullW *= fx.sx;
+    fullH *= fx.sy;
+    const cr = c.type === 'text' ? { left: 0, right: 0, top: 0, bottom: 0 } : c.crop;
+    const qw = fullW * Math.max(0.001, 1 - cr.left - cr.right);
+    const qh = fullH * Math.max(0.001, 1 - cr.top - cr.bottom);
+    const ox = ((cr.left - cr.right) / 2) * fullW;
+    const oy = ((cr.top - cr.bottom) / 2) * fullH;
+    const cos = Math.cos(rot);
+    const sin = Math.sin(rot);
+    const m = c.mask;
+    return {
+      ...common,
+      kind: 'layer',
+      src,
+      cx: W / 2 + x * W + ox * cos - oy * sin,
+      cy: H / 2 + y * H + ox * sin + oy * cos,
+      w: qw,
+      h: qh,
+      rotation: rot,
+      uvRect: [cr.left, cr.top, 1 - cr.left - cr.right, 1 - cr.top - cr.bottom],
+      flipH: c.transform.flipH,
+      flipV: c.transform.flipV,
+      bgBlur: c.bgBlur && c.type !== 'text',
+      mask:
+        m && m.type !== 'none'
+          ? { type: MASK_IDS[m.type], x: m.x, y: m.y, w: m.w, h: m.h, rotation: (m.rotation * Math.PI) / 180, feather: m.feather, roundness: m.roundness, invert: m.invert }
+          : null,
+    };
+  }
+
+  render(p: Project, t: number, videoFrame: (l: Layer) => VideoFrameSource | 'keep') {
+    const items: DrawItem[] = [];
+    for (const it of buildFrame(p, t)) {
+      if (it.kind === 'layer') {
+        const op = this.opFor(it.layer, videoFrame);
+        if (op) items.push({ kind: 'op', op });
         continue;
       }
-      if (opacity <= 0.001) continue;
-      const src = this.sourceFor(layer, videoFrame);
-      if (!src || !src.w) continue;
-      const scale = getProp(c, 'scale', lt) * fx.scale;
-      const rot = ((getProp(c, 'rotation', lt) + fx.rotation) * Math.PI) / 180;
-      const x = getProp(c, 'x', lt) + fx.dx;
-      const y = getProp(c, 'y', lt) + fx.dy;
-      let fullW: number;
-      let fullH: number;
-      if (c.type === 'text') {
-        fullW = src.w * scale;
-        fullH = src.h * scale;
-      } else if (c.fit === 'fill') {
-        fullW = W * scale;
-        fullH = H * scale;
-      } else {
-        const k = c.fit === 'cover' ? Math.max(W / src.w, H / src.h) : Math.min(W / src.w, H / src.h);
-        fullW = src.w * k * scale;
-        fullH = src.h * k * scale;
+      const from = this.opFor(it.from, videoFrame);
+      const to = this.opFor(it.to, videoFrame);
+      const def = getTransitionSync(it.name);
+      if (!def || !from || !to) {
+        // Catalogue pas encore chargé (ou image manquante) : simple fondu enchaîné en attendant.
+        if (from) items.push({ kind: 'op', op: from });
+        if (to) items.push({ kind: 'op', op: { ...to, opacity: to.opacity * it.progress } });
+        continue;
       }
-      const cr = c.type === 'text' ? { left: 0, right: 0, top: 0, bottom: 0 } : c.crop;
-      const qw = fullW * Math.max(0.001, 1 - cr.left - cr.right);
-      const qh = fullH * Math.max(0.001, 1 - cr.top - cr.bottom);
-      const ox = ((cr.left - cr.right) / 2) * fullW;
-      const oy = ((cr.top - cr.bottom) / 2) * fullH;
-      const cos = Math.cos(rot);
-      const sin = Math.sin(rot);
-      ops.push({
-        ...common,
-        kind: 'layer',
-        src,
-        cx: W / 2 + x * W + ox * cos - oy * sin,
-        cy: H / 2 + y * H + ox * sin + oy * cos,
-        w: qw,
-        h: qh,
-        rotation: rot,
-        uvRect: [cr.left, cr.top, 1 - cr.left - cr.right, 1 - cr.top - cr.bottom],
-        flipH: c.transform.flipH,
-        flipV: c.transform.flipV,
-        bgBlur: c.bgBlur && c.type !== 'text',
+      let source = shaderCache.get('gl:' + def.n);
+      if (!source) {
+        source = transitionShader(def);
+        shaderCache.set('gl:' + def.n, source);
+      }
+      items.push({
+        kind: 'transition',
+        from,
+        to,
+        pass: { key: 'gl:' + def.n, source, progress: it.progress, params: transitionParams(def, it.params) },
       });
     }
     this.comp.time = t;
-    this.comp.render(ops, p.background);
+    this.comp.render(items, p.background);
   }
 
   dispose() {

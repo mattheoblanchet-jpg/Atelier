@@ -2,7 +2,7 @@
 // quels clips sont visibles à un instant t, avec quelles animations,
 // transitions, images clés et quel volume.
 
-import type { AnimProp, AnimType, Clip, Project, Track, TransitionType } from '../types';
+import type { AnimProp, AnimType, Clip, LoopType, ParamValue, Project, Track, TransitionType } from '../types';
 
 export const EPS = 1e-3;
 
@@ -14,7 +14,9 @@ export function projectDuration(p: Project): number {
   return d;
 }
 
-export const sourceTime = (c: Clip, t: number) => c.inPoint + (t - c.start) * c.speed;
+export const sourceTime = (c: Clip, t: number) => (c.hold ? c.inPoint : c.inPoint + (t - c.start) * c.speed);
+
+export const isGLTransition = (t: TransitionType | undefined | null): t is `gl:${string}` => !!t && t.startsWith('gl:');
 
 export const isMediaClip = (c: Clip) => c.type === 'video' || c.type === 'audio';
 
@@ -76,6 +78,22 @@ export interface LayerFx {
   /** Machine à écrire : fraction du texte visible. */
   reveal: number;
   hidden: boolean;
+  /** Étirement horizontal / vertical. */
+  sx: number;
+  sy: number;
+  /** Animations de texte lettre par lettre. */
+  text: TextAnimState | null;
+}
+
+export interface TextAnimState {
+  inType: AnimType | null;
+  inQ: number;
+  outType: AnimType | null;
+  outQ: number;
+  loop: LoopType | null;
+  time: number;
+  speed: number;
+  amount: number;
 }
 
 const baseFx = (): LayerFx => ({
@@ -90,10 +108,25 @@ const baseFx = (): LayerFx => ({
   wipe: null,
   reveal: 1,
   hidden: false,
+  sx: 1,
+  sy: 1,
+  text: null,
 });
 
-/** q = 1 : complètement présent, q = 0 : absent. */
-function applyAnim(fx: LayerFx, type: AnimType, q: number) {
+const bounceOut = (u: number) => {
+  const n1 = 7.5625;
+  const d1 = 2.75;
+  if (u < 1 / d1) return n1 * u * u;
+  if (u < 2 / d1) return n1 * (u -= 1.5 / d1) * u + 0.75;
+  if (u < 2.5 / d1) return n1 * (u -= 2.25 / d1) * u + 0.9375;
+  return n1 * (u -= 2.625 / d1) * u + 0.984375;
+};
+
+export const TEXT_ANIMS: AnimType[] = ['letters-fade', 'letters-rise', 'letters-pop', 'letters-drop', 'letters-blur', 'words-fade'];
+
+/** u = progression linéaire (1 : complètement présent, 0 : absent). */
+function applyAnim(fx: LayerFx, type: AnimType, u: number, isText: boolean) {
+  const q = easeOutCubic(clamp01(u));
   const r = 1 - q;
   switch (type) {
     case 'fade':
@@ -120,8 +153,8 @@ function applyAnim(fx: LayerFx, type: AnimType, q: number) {
       fx.opacity *= q;
       break;
     case 'pop':
-      fx.scale *= Math.max(0, backOut(q));
-      fx.opacity *= clamp01(q * 3);
+      fx.scale *= Math.max(0, backOut(clamp01(u)));
+      fx.opacity *= clamp01(u * 3);
       break;
     case 'spin':
       fx.rotation += 180 * r;
@@ -132,7 +165,113 @@ function applyAnim(fx: LayerFx, type: AnimType, q: number) {
       fx.opacity *= q;
       break;
     case 'typewriter':
-      fx.reveal = Math.min(fx.reveal, q);
+      fx.reveal = Math.min(fx.reveal, clamp01(u));
+      break;
+    case 'drop':
+      fx.dy -= (1 - bounceOut(clamp01(u))) * 0.7;
+      break;
+    case 'rise':
+      fx.dy += r * 0.25;
+      fx.opacity *= q;
+      break;
+    case 'flip-x':
+      fx.sx *= Math.max(0.001, q);
+      fx.opacity *= clamp01(u * 2);
+      break;
+    case 'flip-y':
+      fx.sy *= Math.max(0.001, q);
+      fx.opacity *= clamp01(u * 2);
+      break;
+    case 'stretch':
+      fx.sx *= 1 + 1.5 * r;
+      fx.sy *= Math.max(0.001, 1 - 0.6 * r);
+      fx.opacity *= q;
+      break;
+    case 'squeeze':
+      fx.sx *= Math.max(0.001, q);
+      fx.sy *= 1 + 0.5 * r;
+      break;
+    case 'swing':
+      fx.rotation += -35 * (1 - backOut(clamp01(u)));
+      fx.opacity *= clamp01(u * 3);
+      break;
+    case 'rotate-in':
+      fx.rotation -= 90 * r;
+      fx.scale *= 0.5 + 0.5 * q;
+      fx.opacity *= q;
+      break;
+    case 'blur-zoom':
+      fx.blur += r;
+      fx.scale *= 1 + 0.5 * r;
+      fx.opacity *= q;
+      break;
+    case 'wipe-right':
+      fx.wipe = { dir: [1, 0], progress: q };
+      break;
+    case 'wipe-left':
+      fx.wipe = { dir: [-1, 0], progress: q };
+      break;
+    case 'wipe-up':
+      fx.wipe = { dir: [0, -1], progress: q };
+      break;
+    case 'wipe-down':
+      fx.wipe = { dir: [0, 1], progress: q };
+      break;
+    case 'shake-in':
+      fx.dx += Math.sin(u * 45) * 0.04 * r;
+      fx.opacity *= clamp01(u * 4);
+      break;
+    case 'flash':
+      fx.dim = Math.max(fx.dim, r);
+      fx.dimColor = [1, 1, 1];
+      break;
+    default:
+      // Animations lettre par lettre : gérées par le moteur de texte, simple fondu sinon.
+      if (!isText) fx.opacity *= q;
+  }
+}
+
+function applyLoop(fx: LayerFx, type: LoopType, t: number, f: number, A: number) {
+  const w = 2 * Math.PI * f * t;
+  switch (type) {
+    case 'pulse':
+      fx.scale *= 1 + 0.06 * A * Math.sin(w);
+      break;
+    case 'heartbeat': {
+      const ph = (f * t) % 1;
+      fx.scale *= 1 + 0.09 * A * (Math.exp(-((ph - 0.1) ** 2) * 400) + 0.7 * Math.exp(-((ph - 0.3) ** 2) * 400));
+      break;
+    }
+    case 'float':
+      fx.dy += 0.02 * A * Math.sin(w);
+      break;
+    case 'swing':
+      fx.rotation += 8 * A * Math.sin(w);
+      break;
+    case 'shake':
+      fx.dx += 0.008 * A * Math.sin(w * 7.3);
+      fx.dy += 0.008 * A * Math.cos(w * 9.1);
+      fx.rotation += 1.5 * A * Math.sin(w * 5.7);
+      break;
+    case 'spin':
+      fx.rotation += 360 * f * t * Math.max(0.2, A);
+      break;
+    case 'wobble':
+      fx.sx *= 1 + 0.06 * A * Math.sin(w);
+      fx.sy *= 1 - 0.06 * A * Math.sin(w);
+      break;
+    case 'bounce':
+      fx.dy -= 0.05 * A * Math.abs(Math.sin(w / 2));
+      break;
+    case 'flicker':
+      fx.opacity *= 1 - 0.6 * A * (Math.sin(w * 3.1) * Math.sin(w * 7.7) > 0.3 ? 1 : 0);
+      break;
+    case 'zoom-loop':
+      fx.scale *= 1 + 0.08 * A * (0.5 - 0.5 * Math.cos(w));
+      break;
+    case 'drift':
+      fx.dx += 0.02 * A * Math.sin(w * 0.5);
+      fx.dy += 0.015 * A * Math.cos(w * 0.37);
       break;
   }
 }
@@ -261,39 +400,82 @@ export interface Layer {
 function computeFx(w: ClipWindow, t: number): LayerFx {
   const c = w.clip;
   const fx = baseFx();
+  const isText = c.type === 'text';
   const local = t - c.start;
   const remain = clipEnd(c) - t;
+  let inQ = 1;
+  let outQ = 1;
   if (c.anim.inType !== 'none' && c.anim.inDuration > 0 && local < c.anim.inDuration) {
-    applyAnim(fx, c.anim.inType, easeOutCubic(clamp01(local / c.anim.inDuration)));
+    inQ = clamp01(local / c.anim.inDuration);
+    applyAnim(fx, c.anim.inType, inQ, isText);
   }
   if (c.anim.outType !== 'none' && c.anim.outDuration > 0 && remain < c.anim.outDuration) {
-    applyAnim(fx, c.anim.outType, easeOutCubic(clamp01(remain / c.anim.outDuration)));
+    outQ = clamp01(remain / c.anim.outDuration);
+    applyAnim(fx, c.anim.outType, outQ, isText);
   }
-  if (w.inTrans && t < w.inTrans.start + w.inTrans.duration) {
+  if (c.anim.loopType && c.anim.loopType !== 'none') {
+    applyLoop(fx, c.anim.loopType, Math.max(0, local), c.anim.loopSpeed || 1, c.anim.loopAmount ?? 1);
+  }
+  if (isText) {
+    const textIn = TEXT_ANIMS.includes(c.anim.inType) ? c.anim.inType : null;
+    const textOut = TEXT_ANIMS.includes(c.anim.outType) ? c.anim.outType : null;
+    const textLoop = c.anim.loopType === 'wave-letters' || c.anim.loopType === 'rainbow' ? c.anim.loopType : null;
+    if (textIn || textOut || textLoop) {
+      fx.text = {
+        inType: textIn, inQ, outType: textOut, outQ, loop: textLoop,
+        time: Math.max(0, local), speed: c.anim.loopSpeed || 1, amount: c.anim.loopAmount ?? 1,
+      };
+    }
+  }
+  if (w.inTrans && !isGLTransition(w.inTrans.type) && t < w.inTrans.start + w.inTrans.duration) {
     applyTransition(fx, w.inTrans.type, (t - w.inTrans.start) / w.inTrans.duration, true);
   }
-  if (w.outTrans && t >= w.outTrans.start) {
+  if (w.outTrans && !isGLTransition(w.outTrans.type) && t >= w.outTrans.start) {
     applyTransition(fx, w.outTrans.type, (t - w.outTrans.start) / w.outTrans.duration, false);
   }
   return fx;
 }
 
-/** Calques visuels à dessiner à l'instant t, du plus bas au plus haut. */
-export function buildLayers(p: Project, t: number): Layer[] {
-  const layers: Layer[] = [];
+export type FrameItem =
+  | { kind: 'layer'; layer: Layer }
+  | { kind: 'gl'; from: Layer; to: Layer; name: string; progress: number; params?: Record<string, ParamValue> };
+
+/** Éléments à dessiner à l'instant t (calques et transitions GL), du plus bas au plus haut. */
+export function buildFrame(p: Project, t: number): FrameItem[] {
+  const items: FrameItem[] = [];
   const videoTracks = p.tracks.filter((tr) => tr.kind === 'video');
   for (let i = videoTracks.length - 1; i >= 0; i--) {
     const track = videoTracks[i];
     if (track.hidden) continue;
+    const active: { w: ClipWindow; layer: Layer }[] = [];
     for (const w of trackWindows(p, track)) {
       if (t < w.from || t >= w.to) continue;
       if (w.clip.type === 'audio') continue;
       const fx = computeFx(w, t);
       if (fx.hidden) continue;
-      layers.push({ clip: w.clip, track, localT: t - w.clip.start, srcT: sourceTime(w.clip, t), fx });
+      active.push({ w, layer: { clip: w.clip, track, localT: t - w.clip.start, srcT: sourceTime(w.clip, t), fx } });
+    }
+    for (let k = 0; k < active.length; k++) {
+      const cur = active[k];
+      const next = active[k + 1];
+      const tr = next?.w.inTrans;
+      if (next && tr && isGLTransition(tr.type) && cur.w.outTrans && t >= tr.start && t < tr.start + tr.duration) {
+        items.push({
+          kind: 'gl', from: cur.layer, to: next.layer, name: tr.type.slice(3),
+          progress: (t - tr.start) / tr.duration, params: next.w.clip.transition?.params,
+        });
+        k++;
+        continue;
+      }
+      items.push({ kind: 'layer', layer: cur.layer });
     }
   }
-  return layers;
+  return items;
+}
+
+/** Calques visuels à dessiner à l'instant t, du plus bas au plus haut (transitions GL à plat). */
+export function buildLayers(p: Project, t: number): Layer[] {
+  return buildFrame(p, t).flatMap((it) => (it.kind === 'layer' ? [it.layer] : [it.from, it.to]));
 }
 
 // ---------- Audio ----------

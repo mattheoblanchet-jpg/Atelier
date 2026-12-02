@@ -1,7 +1,7 @@
 // Modèle de données d'un projet de montage.
 // Tout ce qui est ici est sérialisable en JSON (sauvegarde, annuler/rétablir).
 
-export type AssetKind = 'video' | 'audio' | 'image' | 'lut';
+export type AssetKind = 'video' | 'audio' | 'image' | 'lut' | 'font';
 
 export interface Asset {
   id: string;
@@ -106,16 +106,59 @@ export type AnimType =
   | 'pop'
   | 'spin'
   | 'blur'
-  | 'typewriter';
+  | 'typewriter'
+  | 'drop'
+  | 'rise'
+  | 'flip-x'
+  | 'flip-y'
+  | 'stretch'
+  | 'squeeze'
+  | 'swing'
+  | 'rotate-in'
+  | 'blur-zoom'
+  | 'wipe-right'
+  | 'wipe-left'
+  | 'wipe-up'
+  | 'wipe-down'
+  | 'shake-in'
+  | 'flash'
+  | 'letters-fade'
+  | 'letters-rise'
+  | 'letters-pop'
+  | 'letters-drop'
+  | 'letters-blur'
+  | 'words-fade';
+
+export type LoopType =
+  | 'none'
+  | 'pulse'
+  | 'heartbeat'
+  | 'float'
+  | 'swing'
+  | 'shake'
+  | 'spin'
+  | 'wobble'
+  | 'bounce'
+  | 'flicker'
+  | 'zoom-loop'
+  | 'drift'
+  | 'wave-letters'
+  | 'rainbow';
 
 export interface ClipAnim {
   inType: AnimType;
   inDuration: number;
   outType: AnimType;
   outDuration: number;
+  loopType: LoopType;
+  /** Cycles par seconde. */
+  loopSpeed: number;
+  /** Intensité 0..2. */
+  loopAmount: number;
 }
 
-export type TransitionType =
+/** Transitions « classiques » intégrées ; les autres sont des transitions GL, préfixées par « gl: ». */
+export type ClassicTransition =
   | 'none'
   | 'dissolve'
   | 'dip-black'
@@ -132,9 +175,38 @@ export type TransitionType =
   | 'blur'
   | 'spin';
 
+export type TransitionType = ClassicTransition | `gl:${string}`;
+
+export type ParamValue = number | boolean | number[];
+
 export interface Transition {
   type: TransitionType;
   duration: number;
+  params?: Record<string, ParamValue>;
+}
+
+/** Effet vidéo empilable (flou de mouvement, glitch, VHS, néon…). */
+export interface EffectInstance {
+  id: string;
+  type: string;
+  enabled: boolean;
+  params: Record<string, number>;
+}
+
+export type MaskType = 'none' | 'rect' | 'ellipse' | 'linear' | 'mirror' | 'star' | 'heart';
+
+export interface Mask {
+  type: MaskType;
+  /** Centre du masque, relatif au clip (-0.5..0.5). */
+  x: number;
+  y: number;
+  /** Taille relative au clip (0..1.5). */
+  w: number;
+  h: number;
+  rotation: number;
+  feather: number;
+  roundness: number;
+  invert: boolean;
 }
 
 export type BlendMode = 'normal' | 'screen' | 'multiply' | 'add' | 'lighten' | 'darken';
@@ -187,12 +259,17 @@ export interface Clip {
   color: ColorParams;
   filterName: string | null;
   effects: EffectParams;
+  /** Pile d'effets vidéo, appliqués dans l'ordre. */
+  fx: EffectInstance[];
+  mask: Mask;
   chroma: ChromaKey;
   anim: ClipAnim;
   /** Transition depuis le clip précédent (collé) sur la même piste. */
   transition: Transition | null;
   keyframes: Partial<Record<AnimProp, Keyframe[]>>;
   text: TextStyle | null;
+  /** Arrêt sur image : la vidéo reste figée sur son point d'entrée. */
+  hold: boolean;
 }
 
 export interface Marker {

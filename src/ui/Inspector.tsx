@@ -1,16 +1,19 @@
 // Panneau de réglages du clip sélectionné (ou du projet si rien n'est sélectionné).
 
 import { useState } from 'react';
-import { Bold, FlipHorizontal, FlipVertical, Italic, Pipette, Trash2, Upload } from 'lucide-react';
-import type { AnimProp, Clip, ColorParams, EffectParams, Project, TextStyle } from '../types';
+import { ArrowDown, ArrowUp, Bold, Eye, EyeOff, FlipHorizontal, FlipVertical, Italic, Pipette, Plus, Trash2, Upload } from 'lucide-react';
+import type { AnimProp, AnimType, Clip, ColorParams, EffectParams, Mask, MaskType, Project, TextStyle } from '../types';
 import { update, useEditor } from '../state/store';
 import {
-  applyFilter, clearKeyframes, detachAudio, setAnimProp, setDuration, setSpeed, setTransition, toggleKeyframe, updateClips,
+  addEffect, applyFilter, clearKeyframes, detachAudio, findSilences, freezeFrame, markBeats, moveEffect, removeEffect, removeSilences,
+  setAnimProp, setDuration, setSpeed, setTransition, toggleKeyframe, updateClips,
 } from '../state/actions';
+import { EFFECTS, EFFECTS_BY_ID, EFFECT_CATEGORIES } from '../engine/effects';
+import { getTransitionSync, loadTransitions, prettyName } from '../engine/gltransitions';
+import { FontPicker } from './FontPicker';
 import { clipEnd, getProp, keyframeAt } from '../engine/timeline';
 import { ColorInput, Row, Section, Segmented, Select, Slider, Toggle } from './controls';
-import { ANIMS, FILTERS, TRANSITIONS } from './presets';
-import { FONTS } from '../engine/text';
+import { ANIM_GROUPS, FILTERS, LOOPS, TRANSITIONS } from './presets';
 import { RATIOS } from '../state/defaults';
 import { importFiles, pickFiles } from '../persist/session';
 
@@ -167,6 +170,7 @@ function TransformPanel({ clip: c, ids, project }: { clip: Clip; ids: string[]; 
           <Slider label="Rogner en bas" value={c.crop.bottom} min={0} max={0.45} defaultValue={0} format={pct} onChange={(v, k) => upd((x) => void (x.crop.bottom = v), k)} />
         </Section>
       )}
+      {c.type !== 'text' && <MaskSection clip={c} ids={ids} />}
       <Section title="Fusion">
         <Row label="Mode">
           <Select
@@ -187,6 +191,11 @@ function TransformPanel({ clip: c, ids, project }: { clip: Clip; ids: string[]; 
         {isMedia ? (
           <>
             <Slider label="Vitesse" value={c.speed} min={0.1} max={8} step={0.05} defaultValue={1} format={(v) => `×${v.toFixed(2)}`} onChange={(v, k) => setSpeed(ids, v, k)} />
+            {c.type === 'video' && (
+              <button className="btn ghost full" onClick={() => freezeFrame(useEditor.getState().time)}>
+                Arrêt sur image au curseur (2 s)
+              </button>
+            )}
             <div className="chips">
               {[0.25, 0.5, 1, 1.5, 2, 4].map((s) => (
                 <button key={s} className={`chip ${Math.abs(c.speed - s) < 1e-3 ? 'active' : ''}`} onClick={() => setSpeed(ids, s, 'speed-' + s)}>
@@ -275,7 +284,8 @@ function EffectsPanel({ clip: c, ids }: { clip: Clip; ids: string[] }) {
   const hasDropper = 'EyeDropper' in window;
   return (
     <>
-      <Section title="Effets">
+      <EffectStack clip={c} ids={ids} />
+      <Section title="Réglages de base">
         <Slider label="Flou" value={c.effects.blur} min={0} max={1} defaultValue={0} format={pct} onChange={(v, k) => setFx({ blur: v }, k)} />
         <Slider label="Netteté" value={c.effects.sharpen} min={0} max={1} defaultValue={0} format={pct} onChange={(v, k) => setFx({ sharpen: v }, k)} />
         <Slider label="Vignette" value={c.effects.vignette} min={0} max={1} defaultValue={0} format={pct} onChange={(v, k) => setFx({ vignette: v }, k)} />
@@ -317,34 +327,27 @@ function AnimPanel({ clip: c, ids }: { clip: Clip; ids: string[] }) {
   const names: Record<AnimProp, string> = { x: 'Position X', y: 'Position Y', scale: 'Échelle', rotation: 'Rotation', opacity: 'Opacité', volume: 'Volume' };
   return (
     <>
-      <Section title="Transition (depuis le clip précédent)">
-        <div className="trans-grid">
-          <button className={`trans ${!c.transition ? 'active' : ''}`} onClick={() => setTransition(ids, 'none')}>
-            <span className="trans-icon">∅</span>
-            <span>Aucune</span>
-          </button>
-          {TRANSITIONS.map((t) => (
-            <button key={t.id} className={`trans ${c.transition?.type === t.id ? 'active' : ''}`} onClick={() => setTransition(ids, t.id, c.transition?.duration ?? 0.6)}>
-              <span className="trans-icon">{t.icon}</span>
-              <span>{t.name}</span>
-            </button>
-          ))}
-        </div>
-        {c.transition && (
-          <Slider label="Durée" value={c.transition.duration} min={0.1} max={3} step={0.05} format={(v) => `${v.toFixed(2)} s`}
-            onChange={(v, k) => upd((x) => void (x.transition && (x.transition.duration = v)), k)} />
-        )}
-        <p className="hint">La transition se joue entre ce clip et celui qui le précède, s'ils sont collés sur la même piste.</p>
-      </Section>
+      <TransitionSection clip={c} ids={ids} />
       {c.type !== 'audio' && (
         <>
           <Section title="Animation d'entrée">
-            <Row label="Type"><Select value={c.anim.inType} options={ANIMS.map((a) => ({ value: a.id, label: a.name }))} onChange={(v) => upd((x) => void (x.anim.inType = v))} /></Row>
+            <Row label="Type"><AnimSelect value={c.anim.inType} onChange={(v) => upd((x) => void (x.anim.inType = v))} /></Row>
             {c.anim.inType !== 'none' && <Slider label="Durée" value={c.anim.inDuration} min={0.1} max={3} step={0.05} format={(v) => `${v.toFixed(2)} s`} onChange={(v, k) => upd((x) => void (x.anim.inDuration = v), k)} />}
           </Section>
           <Section title="Animation de sortie">
-            <Row label="Type"><Select value={c.anim.outType} options={ANIMS.map((a) => ({ value: a.id, label: a.name }))} onChange={(v) => upd((x) => void (x.anim.outType = v))} /></Row>
+            <Row label="Type"><AnimSelect value={c.anim.outType} onChange={(v) => upd((x) => void (x.anim.outType = v))} /></Row>
             {c.anim.outType !== 'none' && <Slider label="Durée" value={c.anim.outDuration} min={0.1} max={3} step={0.05} format={(v) => `${v.toFixed(2)} s`} onChange={(v, k) => upd((x) => void (x.anim.outDuration = v), k)} />}
+          </Section>
+          <Section title="Animation en boucle">
+            <Row label="Type">
+              <Select value={c.anim.loopType} options={LOOPS.map((a) => ({ value: a.id, label: a.name }))} onChange={(v) => upd((x) => void (x.anim.loopType = v))} />
+            </Row>
+            {c.anim.loopType !== 'none' && (
+              <>
+                <Slider label="Vitesse" value={c.anim.loopSpeed} min={0.1} max={5} step={0.05} defaultValue={1} format={(v) => `${v.toFixed(2)}/s`} onChange={(v, k) => upd((x) => void (x.anim.loopSpeed = v), k)} />
+                <Slider label="Intensité" value={c.anim.loopAmount} min={0} max={3} step={0.05} defaultValue={1} onChange={(v, k) => upd((x) => void (x.anim.loopAmount = v), k)} />
+              </>
+            )}
           </Section>
         </>
       )}
@@ -385,6 +388,7 @@ function AudioPanel({ clip: c, ids }: { clip: Clip; ids: string[] }) {
           </button>
         )}
       </Section>
+      <SilenceSection clip={c} />
       <Section title="Vitesse">
         <Slider label="Vitesse" value={c.speed} min={0.1} max={8} step={0.05} defaultValue={1} format={(v) => `×${v.toFixed(2)}`} onChange={(v, k) => setSpeed(ids, v, k)} />
       </Section>
@@ -405,11 +409,7 @@ function TextPanel({ clip: c, ids }: { clip: Clip; ids: string[] }) {
       <Section title="Texte">
         <textarea className="text-area" value={t.content} rows={3} onChange={(e) => set({ content: e.target.value }, 'text-content-' + c.id)} />
         <Row label="Police">
-          <select className="select" value={t.fontFamily} onChange={(e) => set({ fontFamily: e.target.value })} style={{ fontFamily: t.fontFamily }}>
-            {FONTS.map((f) => (
-              <option key={f} value={f} style={{ fontFamily: f }}>{f}</option>
-            ))}
-          </select>
+          <FontPicker value={t.fontFamily} onChange={(f) => set({ fontFamily: f })} />
         </Row>
         <Slider label="Taille" value={t.fontSize} min={10} max={400} step={1} defaultValue={72} onChange={(v, k) => set({ fontSize: v }, k)} />
         <Row label="Couleur"><ColorInput value={t.color} onChange={(v) => set({ color: v }, 'tc')} /></Row>
@@ -509,5 +509,181 @@ function ProjectSettings({ project: p }: { project: Project }) {
         </Section>
       </div>
     </div>
+  );
+}
+
+// ---------- Sélecteur d'animation groupé ----------
+
+function AnimSelect({ value, onChange }: { value: AnimType; onChange: (v: AnimType) => void }) {
+  return (
+    <select className="select" value={value} onChange={(e) => onChange(e.target.value as AnimType)}>
+      {ANIM_GROUPS.map((g) => (
+        <optgroup key={g.label} label={g.label}>
+          {g.items.map((a) => (
+            <option key={a.id} value={a.id}>{a.name}</option>
+          ))}
+        </optgroup>
+      ))}
+    </select>
+  );
+}
+
+// ---------- Transition ----------
+
+function TransitionSection({ clip: c, ids }: { clip: Clip; ids: string[] }) {
+  const upd = (fn: (x: Clip) => void, key?: string) => updateClips(ids, fn, key);
+  const [, force] = useState(0);
+  const tr = c.transition;
+  const gl = tr?.type.startsWith('gl:') ? getTransitionSync(tr.type.slice(3)) : null;
+  if (tr?.type.startsWith('gl:') && !gl) loadTransitions().then(() => force((v) => v + 1)).catch(() => undefined);
+  const classic = TRANSITIONS.find((t) => t.id === tr?.type);
+  const name = !tr ? 'Aucune' : classic ? classic.name : gl ? prettyName(gl.n) : tr.type.slice(3);
+  return (
+    <Section title="Transition (depuis le clip précédent)">
+      <Row label="Actuelle">
+        <span className="chip static">{name}</span>
+        <button className="btn ghost" onClick={() => useEditor.setState({ leftTab: 'transitions' })}>Choisir…</button>
+        {tr && (
+          <button className="icon-btn danger" title="Retirer la transition" onClick={() => setTransition(ids, 'none')}>
+            <Trash2 size={14} />
+          </button>
+        )}
+      </Row>
+      {tr && (
+        <Slider label="Durée" value={tr.duration} min={0.1} max={4} step={0.05} format={(v) => `${v.toFixed(2)} s`}
+          onChange={(v, k) => upd((x) => void (x.transition && (x.transition.duration = v)), k)} />
+      )}
+      {gl && gl.d && <p className="hint">{gl.d}</p>}
+      {gl &&
+        Object.entries(gl.k).map(([k, p]) => {
+          const cur = tr?.params?.[k] ?? p.d;
+          if (p.t === 'float' || p.t === 'int') {
+            return (
+              <Slider key={k} label={p.h ? p.h.slice(0, 60) : k} value={Number(cur ?? 0)} min={p.min ?? 0} max={p.max ?? Math.max(1, Number(p.d ?? 1) * 2)}
+                step={p.t === 'int' ? 1 : p.ste ?? 0.01} defaultValue={Number(p.d ?? 0)}
+                onChange={(v, key) => upd((x) => { if (x.transition) x.transition.params = { ...(x.transition.params ?? {}), [k]: v }; }, key)} />
+            );
+          }
+          if (p.t === 'bool') {
+            return (
+              <Row key={k} label={p.h ? p.h.slice(0, 60) : k}>
+                <Toggle checked={!!cur} onChange={(v) => upd((x) => { if (x.transition) x.transition.params = { ...(x.transition.params ?? {}), [k]: v }; })} />
+              </Row>
+            );
+          }
+          if (p.c && Array.isArray(cur)) {
+            const hex = '#' + (cur as number[]).slice(0, 3).map((n) => Math.round(Math.min(1, Math.max(0, n)) * 255).toString(16).padStart(2, '0')).join('');
+            return (
+              <Row key={k} label={p.h ? p.h.slice(0, 60) : k}>
+                <ColorInput value={hex} onChange={(v) => {
+                  const n = parseInt(v.slice(1), 16);
+                  const rgb = [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255];
+                  upd((x) => { if (x.transition) x.transition.params = { ...(x.transition.params ?? {}), [k]: (cur as number[]).length === 4 ? [...rgb, 1] : rgb }; }, 'trcol-' + k);
+                }} />
+              </Row>
+            );
+          }
+          return null;
+        })}
+      <p className="hint">La transition se joue entre ce clip et celui qui le précède, s'ils sont collés sur la même piste.</p>
+    </Section>
+  );
+}
+
+// ---------- Masque ----------
+
+const MASKS: { value: MaskType; label: string }[] = [
+  { value: 'none', label: 'Aucun' },
+  { value: 'rect', label: 'Rectangle' },
+  { value: 'ellipse', label: 'Cercle / ellipse' },
+  { value: 'linear', label: 'Linéaire' },
+  { value: 'mirror', label: 'Bande (miroir)' },
+  { value: 'star', label: 'Étoile' },
+  { value: 'heart', label: 'Cœur' },
+];
+
+function MaskSection({ clip: c, ids }: { clip: Clip; ids: string[] }) {
+  const m = c.mask;
+  const set = (patch: Partial<Mask>, key?: string) => updateClips(ids, (x) => void Object.assign(x.mask, patch), key);
+  return (
+    <Section title="Masque" defaultOpen={m.type !== 'none'}>
+      <Row label="Forme"><Select value={m.type} options={MASKS} onChange={(v) => set({ type: v })} /></Row>
+      {m.type !== 'none' && (
+        <>
+          <Slider label="Position X" value={m.x} min={-0.5} max={0.5} defaultValue={0} onChange={(v, k) => set({ x: v }, k)} />
+          <Slider label="Position Y" value={m.y} min={-0.5} max={0.5} defaultValue={0} onChange={(v, k) => set({ y: v }, k)} />
+          {m.type !== 'linear' && <Slider label="Largeur" value={m.w} min={0.01} max={1.5} defaultValue={0.6} format={pct} onChange={(v, k) => set({ w: v }, k)} />}
+          {m.type !== 'linear' && <Slider label="Hauteur" value={m.h} min={0.01} max={1.5} defaultValue={0.6} format={pct} onChange={(v, k) => set({ h: v }, k)} />}
+          <Slider label="Rotation" value={m.rotation} min={-180} max={180} step={1} defaultValue={0} format={(v) => `${Math.round(v)}°`} onChange={(v, k) => set({ rotation: v }, k)} />
+          <Slider label="Adoucissement" value={m.feather} min={0} max={1} defaultValue={0.05} onChange={(v, k) => set({ feather: v }, k)} />
+          {m.type === 'rect' && <Slider label="Arrondi" value={m.roundness} min={0} max={1} defaultValue={0} onChange={(v, k) => set({ roundness: v }, k)} />}
+          <Row label="Inverser"><Toggle checked={m.invert} onChange={(v) => set({ invert: v })} /></Row>
+        </>
+      )}
+    </Section>
+  );
+}
+
+// ---------- Pile d'effets ----------
+
+function EffectStack({ clip: c, ids }: { clip: Clip; ids: string[] }) {
+  const [adding, setAdding] = useState('');
+  return (
+    <Section title={`Effets vidéo (${c.fx.length})`}>
+      {c.fx.length === 0 && <p className="hint">Aucun effet. Ajoute-en un ici ou depuis l'onglet « Effets » à gauche (avec aperçu).</p>}
+      {c.fx.map((e, i) => {
+        const def = EFFECTS_BY_ID.get(e.type);
+        if (!def) return null;
+        return (
+          <div key={e.id} className={`fx-item ${e.enabled ? '' : 'off'}`}>
+            <div className="fx-head">
+              <strong>{def.name}</strong>
+              <span className="ctl-actions">
+                <button className="icon-btn tiny" title={e.enabled ? 'Désactiver' : 'Activer'} onClick={() => updateClips([c.id], (x) => { const f = x.fx.find((y) => y.id === e.id); if (f) f.enabled = !f.enabled; })}>
+                  {e.enabled ? <Eye size={13} /> : <EyeOff size={13} />}
+                </button>
+                <button className="icon-btn tiny" title="Monter" disabled={i === 0} onClick={() => moveEffect(c.id, e.id, -1)}><ArrowUp size={13} /></button>
+                <button className="icon-btn tiny" title="Descendre" disabled={i === c.fx.length - 1} onClick={() => moveEffect(c.id, e.id, 1)}><ArrowDown size={13} /></button>
+                <button className="icon-btn tiny danger" title="Supprimer" onClick={() => removeEffect(c.id, e.id)}><Trash2 size={13} /></button>
+              </span>
+            </div>
+            {e.enabled && def.params.map((p) => (
+              <Slider key={p.k} label={p.label} value={e.params[p.k] ?? p.def} min={p.min} max={p.max} step={p.step ?? 0.01} defaultValue={p.def}
+                onChange={(v, k) => updateClips([c.id], (x) => { const f = x.fx.find((y) => y.id === e.id); if (f) f.params[p.k] = v; }, k)} />
+            ))}
+          </div>
+        );
+      })}
+      <Row label="Ajouter">
+        <select className="select" value={adding} onChange={(e) => { if (e.target.value) addEffect(ids, e.target.value); setAdding(''); }}>
+          <option value="">Choisir un effet…</option>
+          {EFFECT_CATEGORIES.map((cat) => (
+            <optgroup key={cat} label={cat}>
+              {EFFECTS.filter((x) => x.cat === cat).map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
+            </optgroup>
+          ))}
+        </select>
+        <button className="icon-btn" title="Parcourir avec aperçu" onClick={() => useEditor.setState({ leftTab: 'effects' })}><Plus size={15} /></button>
+      </Row>
+    </Section>
+  );
+}
+
+// ---------- Temps forts et silences ----------
+
+function SilenceSection({ clip: c }: { clip: Clip }) {
+  const [db, setDb] = useState(-38);
+  const [min, setMin] = useState(0.6);
+  const n = findSilences(c.id, db, min).length;
+  return (
+    <Section title="Outils automatiques">
+      <button className="btn ghost full" onClick={() => markBeats(c.id)}>Repérer les temps forts (rythme)</button>
+      <Slider label="Seuil de silence" value={db} min={-60} max={-15} step={1} format={(v) => `${v} dB`} onChange={(v) => setDb(v)} />
+      <Slider label="Durée minimale" value={min} min={0.2} max={3} step={0.1} format={(v) => `${v.toFixed(1)} s`} onChange={(v) => setMin(v)} />
+      <button className="btn ghost full" disabled={!n} onClick={() => removeSilences(c.id, db, min)}>
+        Supprimer les silences ({n} trouvé{n > 1 ? 's' : ''})
+      </button>
+      <p className="hint">Idéal pour les vlogs face caméra : enlève les blancs et rapproche les phrases.</p>
+    </Section>
   );
 }

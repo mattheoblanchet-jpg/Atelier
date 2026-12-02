@@ -15,6 +15,8 @@ import type {
 import { defaultColor as defaultColorParams, makeClip, makeTrack, uid } from './defaults';
 import { select, toast, update, useEditor } from './store';
 import { baseValue, clipEnd, EPS, getProp, projectDuration } from '../engine/timeline';
+import { EFFECTS_BY_ID, defaultEffectParams } from '../engine/effects';
+import { PEAKS_PER_SEC, useMedia } from '../media/registry';
 
 type P = Draft<Project>;
 type C = Draft<Clip>;
@@ -391,7 +393,7 @@ export function detachAudio(id: string) {
   toast('Son détaché sur une piste audio.');
 }
 
-export function setTransition(ids: string[], type: TransitionType, duration = 0.6) {
+export function setTransition(ids: string[], type: TransitionType, duration = 0.6, params?: Record<string, import('../types').ParamValue>) {
   const p0 = useEditor.getState().project;
   let applied = 0;
   update((p) => {
@@ -400,7 +402,7 @@ export function setTransition(ids: string[], type: TransitionType, duration = 0.
       if (!c) continue;
       const prev = p.clips.find((x) => x.trackId === c.trackId && x.id !== c.id && Math.abs(clipEnd(x) - c.start) < EPS);
       if (!prev && type !== 'none') continue;
-      c.transition = type === 'none' ? null : { type, duration };
+      c.transition = type === 'none' ? null : { type, duration, ...(params ? { params } : {}) };
       applied++;
     }
   });
@@ -531,4 +533,186 @@ export function applyFilter(ids: string[], preset: { id: string; color: Partial<
       c.filterName = preset.id === 'none' ? null : preset.id;
     }
   });
+}
+
+// ---------- Effets empilables ----------
+
+export function addEffect(ids: string[], type: string) {
+  const def = EFFECTS_BY_ID.get(type);
+  if (!def) return;
+  const targets = useEditor.getState().project.clips.filter((c) => ids.includes(c.id) && c.type !== 'audio');
+  if (!targets.length) {
+    // Rien de sélectionné : l'effet s'applique à tout via un calque d'ajustement.
+    addAdjustmentClip();
+    const sel = useEditor.getState().selection;
+    updateClips(sel, (c) => {
+      c.fx.push({ id: uid('e_'), type, enabled: true, params: defaultEffectParams(def) });
+      c.name = def.name;
+    });
+    toast(`Effet « ${def.name} » ajouté sur un calque d'ajustement (il s'applique à tout ce qui est dessous).`);
+    return;
+  }
+  updateClips(targets.map((c) => c.id), (c) => {
+    c.fx.push({ id: uid('e_'), type, enabled: true, params: defaultEffectParams(def) });
+  });
+  toast(`Effet « ${def.name} » ajouté.`);
+}
+
+export function removeEffect(clipId: string, effectId: string) {
+  updateClips([clipId], (c) => {
+    c.fx = c.fx.filter((e) => e.id !== effectId);
+  });
+}
+
+export function moveEffect(clipId: string, effectId: string, dir: -1 | 1) {
+  updateClips([clipId], (c) => {
+    const i = c.fx.findIndex((e) => e.id === effectId);
+    const j = i + dir;
+    if (i < 0 || j < 0 || j >= c.fx.length) return;
+    [c.fx[i], c.fx[j]] = [c.fx[j], c.fx[i]];
+  });
+}
+
+// ---------- Arrêt sur image ----------
+
+/** Fige l'image au curseur pendant `duration` secondes (la suite de la piste est décalée). */
+export function freezeFrame(t: number, duration = 2) {
+  const s = useEditor.getState();
+  const p0 = s.project;
+  const cand = p0.clips.filter((c) => c.type === 'video' && c.start <= t + EPS && clipEnd(c) > t + EPS);
+  const target = cand.find((c) => s.selection.includes(c.id)) ?? cand.sort((a, b) => {
+    return p0.tracks.findIndex((x) => x.id === a.trackId) - p0.tracks.findIndex((x) => x.id === b.trackId);
+  })[0];
+  if (!target) {
+    toast("Place le curseur sur une vidéo pour figer l'image.");
+    return;
+  }
+  let id = '';
+  update((p) => {
+    const c = p.clips.find((x) => x.id === target.id)!;
+    const srcT = c.hold ? c.inPoint : c.inPoint + (t - c.start) * c.speed;
+    for (const x of p.clips) if (x.trackId === c.trackId && x.id !== c.id && x.start >= t - EPS) x.start += duration;
+    if (t > c.start + EPS && t < clipEnd(c) - EPS) {
+      const right = cloneClip(c);
+      const cut = t - c.start;
+      right.start = t + duration;
+      right.duration = c.duration - cut;
+      right.inPoint = c.inPoint + cut * c.speed;
+      right.transition = null;
+      right.anim.inType = 'none';
+      for (const prop of Object.keys(right.keyframes) as AnimProp[]) right.keyframes[prop]?.forEach((k) => (k.t -= cut));
+      c.duration = cut;
+      c.anim.outType = 'none';
+      p.clips.push(right);
+    } else if (t <= c.start + EPS) {
+      c.start += duration;
+    }
+    const hold = cloneClip(c);
+    hold.start = t;
+    hold.duration = duration;
+    hold.inPoint = srcT;
+    hold.hold = true;
+    hold.muted = true;
+    hold.transition = null;
+    hold.anim = { ...hold.anim, inType: 'none', outType: 'none' };
+    hold.keyframes = {};
+    hold.name = `${c.name} (figé)`;
+    p.clips.push(hold);
+    id = hold.id;
+  });
+  select([id]);
+  toast('Image figée ajoutée.');
+}
+
+// ---------- Analyse audio : temps forts et silences ----------
+
+/** Temps forts (en secondes dans le média) à partir de la forme d'onde. */
+export function detectBeatsInPeaks(peaks: number[]): number[] {
+  const out: number[] = [];
+  const win = PEAKS_PER_SEC;
+  let last = -1;
+  for (let i = 1; i < peaks.length - 1; i++) {
+    let sum = 0;
+    let n = 0;
+    for (let k = Math.max(0, i - win); k < Math.min(peaks.length, i + win); k++) {
+      sum += peaks[k];
+      n++;
+    }
+    const avg = sum / Math.max(1, n);
+    const v = peaks[i];
+    if (v > avg * 1.35 && v > 25 && v >= peaks[i - 1] && v >= peaks[i + 1] && (last < 0 || i - last > win * 0.25)) {
+      out.push(i / PEAKS_PER_SEC);
+      last = i;
+    }
+  }
+  return out;
+}
+
+/** Ajoute un repère sur chaque temps fort d'un clip audio ou vidéo. Renvoie les instants (timeline). */
+export function markBeats(clipId: string): number[] {
+  const p = useEditor.getState().project;
+  const c = p.clips.find((x) => x.id === clipId);
+  const peaks = c?.assetId ? useMedia.getState().peaks[c.assetId] : undefined;
+  if (!c || !peaks) {
+    toast("La forme d'onde de ce clip n'est pas encore prête.");
+    return [];
+  }
+  const times = detectBeatsInPeaks(peaks)
+    .filter((s) => s >= c.inPoint && s <= c.inPoint + c.duration * c.speed)
+    .map((s) => c.start + (s - c.inPoint) / c.speed);
+  update((d) => {
+    for (const t of times) d.markers.push({ id: uid('m_'), t, label: 'Temps fort', color: '#3ddc97' });
+  });
+  toast(`${times.length} temps forts repérés (repères verts).`);
+  return times;
+}
+
+/** Plages silencieuses d'un clip, en temps de timeline. */
+export function findSilences(clipId: string, thresholdDb = -38, minDuration = 0.6): [number, number][] {
+  const p = useEditor.getState().project;
+  const c = p.clips.find((x) => x.id === clipId);
+  const peaks = c?.assetId ? useMedia.getState().peaks[c.assetId] : undefined;
+  if (!c || !peaks) return [];
+  const thr = Math.pow(10, thresholdDb / 20) * 255;
+  const out: [number, number][] = [];
+  const i0 = Math.floor(c.inPoint * PEAKS_PER_SEC);
+  const i1 = Math.min(peaks.length, Math.ceil((c.inPoint + c.duration * c.speed) * PEAKS_PER_SEC));
+  let runStart = -1;
+  for (let i = i0; i <= i1; i++) {
+    const quiet = i < i1 && (peaks[i] ?? 0) < thr;
+    if (quiet && runStart < 0) runStart = i;
+    if (!quiet && runStart >= 0) {
+      const a = runStart / PEAKS_PER_SEC;
+      const b = i / PEAKS_PER_SEC;
+      if (b - a >= minDuration) {
+        // On garde un peu de marge pour ne pas couper les respirations.
+        const pad = 0.12;
+        const ta = c.start + (a + pad - c.inPoint) / c.speed;
+        const tb = c.start + (b - pad - c.inPoint) / c.speed;
+        if (tb - ta > 0.15) out.push([Math.max(c.start, ta), Math.min(clipEnd(c), tb)]);
+      }
+      runStart = -1;
+    }
+  }
+  return out;
+}
+
+/** Coupe les silences d'un clip et referme les trous. */
+export function removeSilences(clipId: string, thresholdDb = -38, minDuration = 0.6): number {
+  const ranges = findSilences(clipId, thresholdDb, minDuration);
+  if (!ranges.length) {
+    toast('Aucun silence trouvé avec ces réglages.');
+    return 0;
+  }
+  const trackId = useEditor.getState().project.clips.find((c) => c.id === clipId)?.trackId;
+  update((p) => {
+    for (const [a, b] of [...ranges].sort((x, y) => y[0] - x[0])) {
+      const len = b - a;
+      carve(p, trackId!, a, b, new Set());
+      for (const x of p.clips) if (x.trackId === trackId && x.start >= b - EPS) x.start -= len;
+    }
+  });
+  const total = ranges.reduce((s, [a, b]) => s + (b - a), 0);
+  toast(`${ranges.length} silence(s) supprimé(s) · ${total.toFixed(1)} s gagnées.`);
+  return ranges.length;
 }

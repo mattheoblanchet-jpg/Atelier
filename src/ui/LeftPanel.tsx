@@ -1,20 +1,27 @@
 // Panneau de gauche : médias, audio (dont voix off), textes, effets, transitions.
 
-import { useEffect, useRef, useState } from 'react';
-import { AudioLines, Clapperboard, Film, Image as ImageIcon, Layers, Mic, Plus, Sparkles, Square, Trash2, Type, Upload, Wand2 } from 'lucide-react';
-import type { Asset } from '../types';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { AudioLines, Clapperboard, Film, Image as ImageIcon, Layers, Mic, Palette, Plus, Search, Smile, Sparkles, Square, Trash2, Type, Upload, X } from 'lucide-react';
+import type { Asset, TransitionType } from '../types';
 import { useEditor, type LeftTab } from '../state/store';
-import { addAdjustmentClip, addAssetClip, addTextClip, applyFilter, setTransition } from '../state/actions';
+import { addAdjustmentClip, addAssetClip, addEffect, addTextClip, applyFilter, setTransition } from '../state/actions';
 import { urlFor, useMedia } from '../media/registry';
 import { importFiles, pickFiles, removeAsset } from '../persist/session';
 import { fmtTime } from '../engine/timeline';
-import { FILTERS, TEXT_PRESETS, TRANSITIONS } from './presets';
+import { FILTERS, FILTER_CATEGORIES, STICKER_CATEGORIES, TEXT_CATEGORIES, TEXT_PRESETS, TRANSITIONS } from './presets';
+import { EFFECTS, EFFECT_CATEGORIES } from '../engine/effects';
+import { TAG_FR, loadTransitions, prettyName, type GLTransition } from '../engine/gltransitions';
+import { loadFontCatalog, loadPreview } from '../media/fonts';
+import { previews } from './previewRenderer';
+import { defaultAnim } from '../state/defaults';
 
 const TABS: { id: LeftTab; label: string; icon: React.ReactNode }[] = [
   { id: 'media', label: 'Médias', icon: <Film size={18} /> },
   { id: 'audio', label: 'Audio', icon: <AudioLines size={18} /> },
   { id: 'text', label: 'Texte', icon: <Type size={18} /> },
+  { id: 'stickers', label: 'Stickers', icon: <Smile size={18} /> },
   { id: 'effects', label: 'Effets', icon: <Sparkles size={18} /> },
+  { id: 'filters', label: 'Filtres', icon: <Palette size={18} /> },
   { id: 'transitions', label: 'Transitions', icon: <Clapperboard size={18} /> },
 ];
 
@@ -30,11 +37,13 @@ export function LeftPanel() {
           </button>
         ))}
       </nav>
-      <div className="left-body">
+      <div className="left-body" key={tab}>
         {tab === 'media' && <MediaTab />}
         {tab === 'audio' && <AudioTab />}
         {tab === 'text' && <TextTab />}
+        {tab === 'stickers' && <StickersTab />}
         {tab === 'effects' && <EffectsTab />}
+        {tab === 'filters' && <FiltersTab />}
         {tab === 'transitions' && <TransitionsTab />}
       </div>
     </div>
@@ -223,20 +232,114 @@ function VoiceRecorder() {
   );
 }
 
+// ---------- Composants communs ----------
+
+function SearchBox({ value, onChange, placeholder }: { value: string; onChange: (v: string) => void; placeholder: string }) {
+  return (
+    <div className="search">
+      <Search size={14} />
+      <input value={value} placeholder={placeholder} onChange={(e) => onChange(e.target.value)} />
+      {value && (
+        <button className="icon-btn tiny" onClick={() => onChange('')}>
+          <X size={12} />
+        </button>
+      )}
+    </div>
+  );
+}
+
+function CatChips({ cats, value, onChange }: { cats: string[]; value: string; onChange: (c: string) => void }) {
+  return (
+    <div className="chips">
+      {['Tout', ...cats].map((c) => (
+        <button key={c} className={`chip ${value === c ? 'active' : ''}`} onClick={() => onChange(c)}>
+          {c}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/** Carte avec vignette fixe et aperçu animé au survol (transitions GL et effets). */
+function PreviewCard(props: { kind: 'gl' | 'fx'; name: string; label: string; at: number; active?: boolean; onClick: () => void; disabled?: boolean }) {
+  const ref = useRef<HTMLButtonElement>(null);
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const [thumb, setThumb] = useState<string | null>(null);
+  const [hover, setHover] = useState(false);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const io = new IntersectionObserver((entries) => {
+      if (entries.some((e) => e.isIntersecting)) {
+        io.disconnect();
+        previews().thumb(props.kind, props.name, props.at).then(setThumb).catch(() => undefined);
+      }
+    });
+    io.observe(el);
+    return () => io.disconnect();
+  }, [props.kind, props.name, props.at]);
+  useEffect(() => {
+    if (!hover) return;
+    let raf = 0;
+    let alive = true;
+    const t0 = performance.now();
+    const loop = async () => {
+      if (!alive) return;
+      const el = (performance.now() - t0) / 1000;
+      const src = props.kind === 'gl' ? await previews().drawTransition(props.name, (el % 1.6) / 1.6) : await previews().drawEffect(props.name, el);
+      const c = canvas.current;
+      if (src && c && alive) c.getContext('2d')!.drawImage(src, 0, 0, c.width, c.height);
+      raf = requestAnimationFrame(loop);
+    };
+    loop();
+    return () => {
+      alive = false;
+      cancelAnimationFrame(raf);
+    };
+  }, [hover, props.kind, props.name]);
+  return (
+    <button
+      ref={ref}
+      className={`pcard ${props.active ? 'active' : ''}`}
+      disabled={props.disabled}
+      onClick={props.onClick}
+      onMouseEnter={() => setHover(true)}
+      onMouseLeave={() => setHover(false)}
+      title={props.label}
+    >
+      <span className="pcard-img">
+        {thumb && <img src={thumb} alt="" />}
+        {hover && <canvas ref={canvas} width={192} height={108} />}
+      </span>
+      <span className="pcard-name">{props.label}</span>
+    </button>
+  );
+}
+
+// ---------- Texte ----------
+
 function TextTab() {
+  const [cat, setCat] = useState('Tout');
+  const [q, setQ] = useState('');
+  useEffect(() => {
+    loadFontCatalog().then(() => TEXT_PRESETS.forEach((p) => p.style.fontFamily && loadPreview(p.style.fontFamily))).catch(() => undefined);
+  }, []);
+  const list = TEXT_PRESETS.filter((p) => (cat === 'Tout' || p.cat === cat) && (!q || p.name.toLowerCase().includes(q.toLowerCase())));
   return (
     <div className="tab-pane">
       <button className="btn primary full" onClick={() => addTextClip()}>
         <Type size={16} /> Ajouter un texte
       </button>
+      <SearchBox value={q} onChange={setQ} placeholder="Rechercher un style…" />
+      <CatChips cats={TEXT_CATEGORIES} value={cat} onChange={setCat} />
       <div className="text-grid">
-        {TEXT_PRESETS.map((p) => (
+        {list.map((p) => (
           <button
             key={p.id}
             className="text-preset"
             onClick={() =>
               addTextClip(p.style, {
-                anim: { inType: p.anim?.inType ?? 'none', outType: p.anim?.outType ?? 'none', inDuration: p.anim?.inDuration ?? 0.5, outDuration: p.anim?.outDuration ?? 0.4 },
+                anim: { ...defaultAnim(), inType: p.anim?.inType ?? 'none', outType: p.anim?.outType ?? 'none', inDuration: p.anim?.inDuration ?? 0.5, outDuration: p.anim?.outDuration ?? 0.4, loopType: p.anim?.loopType ?? 'none' },
                 transform: { x: 0, y: p.y ?? 0, scale: 1, rotation: 0, opacity: 1, flipH: false, flipV: false },
               })
             }
@@ -244,61 +347,162 @@ function TextTab() {
             <span
               className="text-sample"
               style={{
-                fontFamily: p.style.fontFamily,
+                fontFamily: `"${p.style.fontFamily}", system-ui`,
                 fontWeight: p.style.bold === false ? 400 : 700,
                 fontStyle: p.style.italic ? 'italic' : 'normal',
                 color: p.style.color ?? '#fff',
                 background: p.style.bgOpacity ? p.style.bgColor : 'transparent',
                 WebkitTextStroke: p.style.strokeWidth ? `1px ${p.style.strokeColor}` : undefined,
-                textShadow: p.style.shadowColor && p.style.shadow === 1 ? `0 0 8px ${p.style.shadowColor}` : undefined,
+                textShadow: p.style.shadowColor && (p.style.shadow ?? 0) > 0.8 ? `0 0 8px ${p.style.shadowColor}` : undefined,
+                letterSpacing: p.style.letterSpacing ? `${Math.min(4, p.style.letterSpacing / 3)}px` : undefined,
               }}
             >
-              {p.style.content?.split('\n')[0].slice(0, 14)}
+              {p.style.content?.split('\n')[0].slice(0, 16)}
             </span>
             <span className="preset-name">{p.name}</span>
           </button>
         ))}
       </div>
-      <p className="hint">Le texte est ajouté au curseur, sur une piste au-dessus de ta vidéo.</p>
+      <p className="hint">Le texte est ajouté au curseur, au-dessus de ta vidéo. Toutes les polices Google (plus de 1 900) sont dans le panneau de droite.</p>
     </div>
   );
 }
 
-function EffectsTab() {
-  const selection = useEditor((s) => s.selection);
+// ---------- Stickers ----------
+
+function StickersTab() {
+  const add = (emoji: string) =>
+    addTextClip(
+      { content: emoji, fontFamily: 'Noto Color Emoji', fontSize: 220, shadow: 0, bold: false },
+      { anim: { ...defaultAnim(), inType: 'pop', outType: 'zoom-out', loopType: 'float', loopSpeed: 0.6 }, name: `Sticker ${emoji}` },
+    );
   return (
     <div className="tab-pane">
-      <button className="btn ghost full" onClick={addAdjustmentClip} title="Un calque qui applique couleur et effets à tout ce qui est en dessous">
-        <Layers size={16} /> Calque d'ajustement
+      <p className="hint">Clique sur un sticker pour l'ajouter au curseur. Il arrive avec une animation que tu peux changer à droite.</p>
+      {STICKER_CATEGORIES.map((c) => (
+        <div key={c.name}>
+          <h4 className="pane-title">{c.name}</h4>
+          <div className="sticker-grid">
+            {c.items.map((e) => (
+              <button key={e} className="sticker" onClick={() => add(e)}>
+                {e}
+              </button>
+            ))}
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+// ---------- Effets vidéo ----------
+
+function EffectsTab() {
+  const selection = useEditor((s) => s.selection);
+  const [cat, setCat] = useState('Tout');
+  const [q, setQ] = useState('');
+  const list = EFFECTS.filter((e) => (cat === 'Tout' || e.cat === cat) && (!q || e.name.toLowerCase().includes(q.toLowerCase())));
+  return (
+    <div className="tab-pane">
+      <p className="hint">
+        {selection.length ? "Clique sur un effet pour l'ajouter au clip sélectionné." : "Aucun clip sélectionné : l'effet sera posé sur un calque d'ajustement (il s'applique à tout ce qui est dessous)."}
+        {' '}Survole pour l'aperçu.
+      </p>
+      <SearchBox value={q} onChange={setQ} placeholder={`Rechercher parmi ${EFFECTS.length} effets…`} />
+      <CatChips cats={EFFECT_CATEGORIES} value={cat} onChange={setCat} />
+      <div className="pcard-grid">
+        {list.map((e) => (
+          <PreviewCard key={e.id} kind="fx" name={e.id} label={e.name} at={0.6} onClick={() => addEffect(selection, e.id)} />
+        ))}
+      </div>
+      <button className="btn ghost full" onClick={addAdjustmentClip}>
+        <Layers size={16} /> Calque d'ajustement vide
       </button>
-      <h4 className="pane-title"><Wand2 size={14} /> Filtres</h4>
+    </div>
+  );
+}
+
+// ---------- Filtres ----------
+
+function FiltersTab() {
+  const selection = useEditor((s) => s.selection);
+  const [cat, setCat] = useState('Tout');
+  const [q, setQ] = useState('');
+  const list = FILTERS.filter((f) => (cat === 'Tout' || f.cat === cat) && (!q || f.name.toLowerCase().includes(q.toLowerCase())));
+  return (
+    <div className="tab-pane">
       {!selection.length && <p className="hint">Sélectionne un clip dans la timeline, puis choisis un filtre.</p>}
+      <SearchBox value={q} onChange={setQ} placeholder={`Rechercher parmi ${FILTERS.length} filtres…`} />
+      <CatChips cats={FILTER_CATEGORIES} value={cat} onChange={setCat} />
       <div className="filter-grid big">
-        {FILTERS.map((f) => (
+        {list.map((f) => (
           <button key={f.id} className="filter" disabled={!selection.length} onClick={() => applyFilter(selection, f)}>
             <span className="filter-swatch" style={{ background: f.swatch }} />
             <span>{f.name}</span>
           </button>
         ))}
       </div>
-      <p className="hint">Réglages fins (lumière, couleur, LUT, flou, grain, fond vert…) dans le panneau de droite.</p>
+      <p className="hint">Réglages fins (lumière, couleur, LUT…) dans le panneau de droite, onglet Couleur.</p>
     </div>
   );
 }
 
+// ---------- Transitions ----------
+
 function TransitionsTab() {
   const selection = useEditor((s) => s.selection);
+  const current = useEditor((s) => s.project.clips.find((c) => s.selection.includes(c.id))?.transition?.type);
+  const [list, setList] = useState<GLTransition[]>([]);
+  const [tag, setTag] = useState('Tout');
+  const [q, setQ] = useState('');
+  const [error, setError] = useState(false);
+  useEffect(() => {
+    loadTransitions().then(setList).catch(() => setError(true));
+  }, []);
+  const tags = useMemo(() => {
+    const count = new Map<string, number>();
+    for (const t of list) for (const g of t.t) count.set(g, (count.get(g) ?? 0) + 1);
+    return [...count.entries()].filter(([g]) => TAG_FR[g]).sort((a, b) => b[1] - a[1]).slice(0, 30).map(([g]) => TAG_FR[g]);
+  }, [list]);
+  const needle = q.trim().toLowerCase();
+  const filtered = list.filter(
+    (t) =>
+      (tag === 'Tout' || t.t.some((g) => TAG_FR[g] === tag)) &&
+      (!needle || t.n.toLowerCase().includes(needle) || prettyName(t.n).toLowerCase().includes(needle) || t.t.some((g) => (TAG_FR[g] ?? g).toLowerCase().includes(needle))),
+  );
+  const apply = (type: TransitionType) => setTransition(selection, type, type.startsWith('gl:') ? 0.8 : 0.6);
   return (
     <div className="tab-pane">
-      <p className="hint">Sélectionne le clip qui <strong>arrive</strong> (le 2e de deux clips collés), puis choisis une transition.</p>
-      <div className="trans-grid big">
+      <p className="hint">Sélectionne le clip qui <strong>arrive</strong> (le 2e de deux clips collés), puis choisis une transition. Survole une vignette pour la voir en mouvement.</p>
+      <h4 className="pane-title">Classiques</h4>
+      <div className="trans-grid">
         {TRANSITIONS.map((t) => (
-          <button key={t.id} className="trans" disabled={!selection.length} onClick={() => setTransition(selection, t.id)}>
+          <button key={t.id} className={`trans ${current === t.id ? 'active' : ''}`} disabled={!selection.length} onClick={() => apply(t.id)}>
             <span className="trans-icon">{t.icon}</span>
             <span>{t.name}</span>
           </button>
         ))}
       </div>
+      <h4 className="pane-title">Bibliothèque ({list.length || '…'})</h4>
+      {error && <p className="hint">Impossible de charger la bibliothèque de transitions.</p>}
+      <SearchBox value={q} onChange={setQ} placeholder="Rechercher (zoom, glitch, cube, papier…)" />
+      <CatChips cats={tags} value={tag} onChange={setTag} />
+      <div className="pcard-grid">
+        {filtered.slice(0, 240).map((t) => (
+          <PreviewCard
+            key={t.n}
+            kind="gl"
+            name={t.n}
+            label={prettyName(t.n)}
+            at={t.p}
+            active={current === `gl:${t.n}`}
+            disabled={!selection.length}
+            onClick={() => apply(`gl:${t.n}`)}
+          />
+        ))}
+      </div>
+      {filtered.length > 240 && <p className="hint">{filtered.length - 240} autres : affine ta recherche ou choisis une catégorie.</p>}
+      <p className="hint">Transitions de la collection libre gl-transitions (licence MIT).</p>
     </div>
   );
 }

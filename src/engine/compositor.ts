@@ -41,6 +41,51 @@ uniform vec4 u_dim;
 uniform vec4 u_wipe;
 uniform float u_lutSize;
 uniform int u_useLut;
+uniform vec4 u_mask; // type, adoucissement, arrondi, inversé
+uniform vec4 u_maskGeo; // x, y, largeur, hauteur
+uniform vec2 u_maskRot; // rotation (rad), rapport largeur/hauteur du calque
+
+float sdBox(vec2 p, vec2 b, float r) { vec2 q = abs(p) - b + r; return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r; }
+float dot2(vec2 v) { return dot(v, v); }
+float sdStar5(vec2 p, float r, float rf) {
+  const vec2 k1 = vec2(0.809016994375, -0.587785252292);
+  const vec2 k2 = vec2(-k1.x, k1.y);
+  p.x = abs(p.x);
+  p -= 2.0 * max(dot(k1, p), 0.0) * k1;
+  p -= 2.0 * max(dot(k2, p), 0.0) * k2;
+  p.x = abs(p.x);
+  p.y -= r;
+  vec2 ba = rf * vec2(-k1.y, k1.x) - vec2(0.0, 1.0);
+  float h = clamp(dot(p, ba) / dot(ba, ba), 0.0, r);
+  return length(p - ba * h) * sign(p.y * ba.x - p.x * ba.y);
+}
+float sdHeart(vec2 p) {
+  p.x = abs(p.x);
+  if (p.y + p.x > 1.0) return sqrt(dot2(p - vec2(0.25, 0.75))) - sqrt(2.0) / 4.0;
+  return sqrt(min(dot2(p - vec2(0.0, 1.0)), dot2(p - 0.5 * max(p.x + p.y, 0.0)))) * sign(p.x - p.y);
+}
+float maskAlpha(vec2 uv) {
+  int t = int(u_mask.x + 0.5);
+  if (t == 0) return 1.0;
+  float ar = u_maskRot.y;
+  vec2 p = uv - 0.5 - u_maskGeo.xy;
+  p.x *= ar;
+  float c = cos(u_maskRot.x), s = sin(u_maskRot.x);
+  p = mat2(c, -s, s, c) * p;
+  vec2 hs = max(vec2(u_maskGeo.z * ar, u_maskGeo.w) * 0.5, vec2(0.0005));
+  float m0 = min(hs.x, hs.y);
+  float d;
+  if (t == 1) d = sdBox(p, hs, m0 * u_mask.z);
+  else if (t == 2) d = (length(p / hs) - 1.0) * m0;
+  else if (t == 3) d = p.y;
+  else if (t == 4) d = abs(p.y) - hs.y;
+  else if (t == 5) d = sdStar5(vec2(p.x, -p.y) / m0, 1.0, 0.45) * m0;
+  else d = sdHeart(vec2(p.x, -p.y) / (m0 * 1.6) + vec2(0.0, 0.5)) * m0 * 1.6;
+  float f = max(u_mask.y * 0.3, 0.001);
+  float m = 1.0 - smoothstep(-f, f, d);
+  if (u_mask.w > 0.5) m = 1.0 - m;
+  return m;
+}
 
 float luma(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
 
@@ -166,7 +211,7 @@ void main() {
     a *= 1.0 - smoothstep(u_wipe.z - 0.01, u_wipe.z + 0.01, coord);
   }
 
-  a *= u_opacity;
+  a *= u_opacity * maskAlpha(v_uv);
   o = vec4(c * a, a);
 }`;
 
@@ -221,7 +266,41 @@ export interface DrawOp {
   dimColor: [number, number, number];
   wipe: { dir: [number, number]; progress: number } | null;
   bgBlur: boolean;
+  mask?: MaskUniforms | null;
+  /** Passes d'effets appliquées à l'image du calque avant de l'assembler. */
+  effects?: EffectPass[];
 }
+
+export interface MaskUniforms {
+  type: number;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  /** Radians. */
+  rotation: number;
+  feather: number;
+  roundness: number;
+  invert: boolean;
+}
+
+export interface EffectPass {
+  key: string;
+  source: string;
+  params: number[];
+  time: number;
+}
+
+export interface TransitionPass {
+  key: string;
+  source: string;
+  progress: number;
+  params: { name: string; type: string; value: number | boolean | number[] }[];
+}
+
+export type DrawItem =
+  | { kind: 'op'; op: DrawOp }
+  | { kind: 'transition'; from: DrawOp; to: DrawOp; pass: TransitionPass };
 
 export const hexToRgb = (hex: string): [number, number, number] => {
   const h = hex.replace('#', '');
@@ -279,7 +358,7 @@ export class Compositor {
     const names = [
       'u_matrix', 'u_tex', 'u_lut', 'u_srcFlipY', 'u_srcPremult', 'u_adjust', 'u_uvRect', 'u_flip', 'u_opacity',
       'u_c1', 'u_c2', 'u_c3', 'u_splitShadow', 'u_splitHigh', 'u_fx', 'u_texel', 'u_time', 'u_chroma', 'u_key',
-      'u_dim', 'u_wipe', 'u_lutSize', 'u_useLut',
+      'u_dim', 'u_wipe', 'u_lutSize', 'u_useLut', 'u_mask', 'u_maskGeo', 'u_maskRot',
     ];
     for (const n of names) this.u[n] = gl.getUniformLocation(this.prog, n);
     this.vao = gl.createVertexArray()!;
@@ -442,7 +521,7 @@ export class Compositor {
       srcFlipY?: boolean; srcPremult?: boolean; adjust?: boolean; opacity?: number;
       grade?: GradeUniforms; blur?: number; vignette?: number; grain?: number; sharpen?: number;
       chroma?: DrawOp['chroma']; dim?: number; dimColor?: [number, number, number];
-      wipe?: DrawOp['wipe'];
+      wipe?: DrawOp['wipe']; mask?: MaskUniforms | null;
     },
   ) {
     const gl = this.gl;
@@ -481,6 +560,173 @@ export class Compositor {
     gl.uniform4f(u.u_dim, dc[0], dc[1], dc[2], opts.dim ?? 0);
     const wp = opts.wipe;
     gl.uniform4f(u.u_wipe, wp?.dir[0] ?? 0, wp?.dir[1] ?? 0, wp?.progress ?? 0, wp ? 1 : 0);
+    const mk = opts.mask;
+    gl.uniform4f(u.u_mask, mk ? mk.type : 0, mk?.feather ?? 0, mk?.roundness ?? 0, mk?.invert ? 1 : 0);
+    gl.uniform4f(u.u_maskGeo, mk?.x ?? 0, mk?.y ?? 0, mk?.w ?? 1, mk?.h ?? 1);
+    gl.uniform2f(u.u_maskRot, mk?.rotation ?? 0, opts.h > 0 ? opts.w / opts.h : 1);
+    gl.drawArrays(gl.TRIANGLES, 0, 6);
+  }
+
+  // ---------- Programmes à la demande (effets, transitions) ----------
+
+  private programs = new Map<string, { prog: WebGLProgram; u: Map<string, WebGLUniformLocation | null> } | null>();
+  /** Programmes dont la compilation a échoué (affiché dans l'interface). */
+  readonly failed = new Set<string>();
+
+  private program(key: string, fragSource: string) {
+    if (this.programs.has(key)) return this.programs.get(key)!;
+    let entry: { prog: WebGLProgram; u: Map<string, WebGLUniformLocation | null> } | null = null;
+    try {
+      const prog = this.link(VERT, fragSource);
+      entry = { prog, u: new Map() };
+    } catch (e) {
+      console.warn('Shader non compilé :', key, e);
+      this.failed.add(key);
+    }
+    this.programs.set(key, entry);
+    return entry;
+  }
+
+  /** Compile à l'avance (renvoie false si le shader est invalide). */
+  precompile(key: string, fragSource: string) {
+    return !!this.program(key, fragSource);
+  }
+
+  private loc(entry: { prog: WebGLProgram; u: Map<string, WebGLUniformLocation | null> }, name: string) {
+    if (!entry.u.has(name)) entry.u.set(name, this.gl.getUniformLocation(entry.prog, name));
+    return entry.u.get(name)!;
+  }
+
+  private fullQuad(entry: { prog: WebGLProgram; u: Map<string, WebGLUniformLocation | null> }, W: number, H: number) {
+    const gl = this.gl;
+    gl.useProgram(entry.prog);
+    gl.bindVertexArray(this.vao);
+    gl.uniformMatrix3fv(this.loc(entry, 'u_matrix'), false, this.matrix(W, H, W / 2, H / 2, W, H, 0));
+  }
+
+  private runEffect(pass: EffectPass, srcT: Target, dstT: Target): boolean {
+    const entry = this.program(pass.key, pass.source);
+    if (!entry) return false;
+    const gl = this.gl;
+    this.bind(dstT, dstT.w, dstT.h);
+    gl.clearColor(0, 0, 0, 0);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    this.setBlend('none');
+    this.fullQuad(entry, dstT.w, dstT.h);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, srcT.tex);
+    gl.uniform1i(this.loc(entry, 'u_tex'), 0);
+    gl.uniform2f(this.loc(entry, 'u_res'), dstT.w, dstT.h);
+    gl.uniform1f(this.loc(entry, 'u_time'), pass.time);
+    const p = new Float32Array(8);
+    pass.params.slice(0, 8).forEach((v, i) => (p[i] = v));
+    gl.uniform1fv(this.loc(entry, 'u_p[0]') ?? this.loc(entry, 'u_p'), p);
+    gl.drawArrays(gl.TRIANGLES, 0, 6);
+    return true;
+  }
+
+  private pool: Target[] = [];
+
+  private poolTarget(i: number, w: number, h: number): Target {
+    const gl = this.gl;
+    let t = this.pool[i];
+    if (t && t.w === w && t.h === h) return t;
+    if (t) {
+      gl.deleteFramebuffer(t.fbo);
+      gl.deleteTexture(t.tex);
+    }
+    t = this.makeTarget(w, h);
+    this.pool[i] = t;
+    return t;
+  }
+
+  /** Dessine un calque seul dans une cible transparente puis applique sa pile d'effets. */
+  private renderIsolated(op: DrawOp, slotA: number, slotB: number, W: number, H: number): Target | null {
+    if (!op.src) return null;
+    const gl = this.gl;
+    let cur = this.poolTarget(slotA, W, H);
+    let other = this.poolTarget(slotB, W, H);
+    this.bind(cur, W, H);
+    gl.clearColor(0, 0, 0, 0);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    this.drawLayerInto(cur, op, 1, 'normal');
+    for (const pass of op.effects ?? []) {
+      if (this.runEffect(pass, cur, other)) [cur, other] = [other, cur];
+    }
+    return cur;
+  }
+
+  private drawLayerInto(target: Target, op: DrawOp, opacity: number, blend: BlendMode) {
+    if (!op.src) return;
+    const W = target.w;
+    const H = target.h;
+    if (op.bgBlur) {
+      const S = this.small!;
+      this.bind(S, S.w, S.h);
+      this.setBlend('none');
+      const cover = Math.max(S.w / op.src.w, S.h / op.src.h);
+      this.draw(S, op.src, { cx: S.w / 2, cy: S.h / 2, w: op.src.w * cover, h: op.src.h * cover, rotation: 0, flipH: op.flipH, flipV: op.flipV });
+      this.bind(target, W, H);
+      this.setBlend('normal');
+      this.draw(target, { tex: S.tex, w: S.w, h: S.h }, {
+        cx: W / 2, cy: H / 2, w: W, h: H, rotation: 0, srcFlipY: true, srcPremult: true,
+        blur: 0.6, opacity: opacity * op.opacity, grade: { ...NEUTRAL, exposure: -0.25 },
+      });
+    }
+    this.bind(target, W, H);
+    this.setBlend(blend);
+    this.draw(target, op.src, { ...op, opacity: op.opacity * opacity });
+  }
+
+  private composite(target: Target, layer: Target, opacity: number, blend: BlendMode) {
+    const W = target.w;
+    const H = target.h;
+    this.bind(target, W, H);
+    this.setBlend(blend);
+    this.draw(target, { tex: layer.tex, w: W, h: H }, {
+      cx: W / 2, cy: H / 2, w: W, h: H, rotation: 0, srcFlipY: true, srcPremult: true, opacity,
+    });
+  }
+
+  private runTransition(target: Target, from: Target | null, to: Target | null, pass: TransitionPass) {
+    const entry = this.program(pass.key, pass.source);
+    const gl = this.gl;
+    const W = target.w;
+    const H = target.h;
+    if (!entry) {
+      // Repli : fondu enchaîné simple.
+      if (from) this.composite(target, from, 1 - pass.progress, 'normal');
+      if (to) this.composite(target, to, pass.progress, 'normal');
+      return;
+    }
+    const empty = this.poolTarget(5, 2, 2);
+    this.bind(target, W, H);
+    this.setBlend('normal');
+    this.fullQuad(entry, W, H);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, (from ?? empty).tex);
+    gl.uniform1i(this.loc(entry, 'u_from'), 0);
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, (to ?? empty).tex);
+    gl.uniform1i(this.loc(entry, 'u_to'), 1);
+    gl.uniform1f(this.loc(entry, 'progress'), Math.min(0.9999, Math.max(0.0001, pass.progress)));
+    gl.uniform1f(this.loc(entry, 'ratio'), W / H);
+    for (const prm of pass.params) {
+      const l = this.loc(entry, prm.name);
+      if (!l) continue;
+      const v = prm.value;
+      switch (prm.type) {
+        case 'float': gl.uniform1f(l, Number(v)); break;
+        case 'int': gl.uniform1i(l, Math.round(Number(v))); break;
+        case 'bool': gl.uniform1i(l, v ? 1 : 0); break;
+        case 'vec2': gl.uniform2fv(l, v as number[]); break;
+        case 'vec3': gl.uniform3fv(l, v as number[]); break;
+        case 'vec4': gl.uniform4fv(l, v as number[]); break;
+        case 'ivec2': gl.uniform2iv(l, (v as number[]).map(Math.round)); break;
+        case 'ivec3': gl.uniform3iv(l, (v as number[]).map(Math.round)); break;
+        case 'ivec4': gl.uniform4iv(l, (v as number[]).map(Math.round)); break;
+      }
+    }
     gl.drawArrays(gl.TRIANGLES, 0, 6);
   }
 
@@ -491,7 +737,7 @@ export class Compositor {
   }
 
   /** Dessine une image complète dans le canevas. W x H = taille du canevas. */
-  render(ops: DrawOp[], background: string) {
+  render(items: DrawItem[], background: string) {
     const gl = this.gl;
     const W = this.canvas.width;
     const H = this.canvas.height;
@@ -503,7 +749,21 @@ export class Compositor {
     gl.clearColor(r, g, b, 1);
     gl.clear(gl.COLOR_BUFFER_BIT);
 
-    for (const op of ops) {
+    for (const item of items) {
+      if (item.kind === 'transition') {
+        const from = this.renderIsolated(item.from, 0, 1, W, H);
+        const to = this.renderIsolated(item.to, 2, 3, W, H);
+        // Les transitions GL mélangent deux images opaques : on les compose sur une cible à part.
+        const T = this.poolTarget(4, W, H);
+        this.bind(T, W, H);
+        gl.clearColor(0, 0, 0, 0);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+        this.runTransition(T, from, to, item.pass);
+        const op = item.to;
+        this.composite(A, T, 1, op.blend);
+        continue;
+      }
+      const op = item.op;
       if (op.kind === 'adjust') {
         this.bind(B, W, H);
         this.setBlend('none');
@@ -513,26 +773,18 @@ export class Compositor {
           sharpen: op.sharpen, dim: op.dim, dimColor: op.dimColor,
         });
         [A, B] = [B, A];
+        for (const pass of op.effects ?? []) {
+          if (this.runEffect(pass, A, B)) [A, B] = [B, A];
+        }
         continue;
       }
       if (!op.src) continue;
-      if (op.bgBlur) {
-        // Fond flou : on réduit l'image dans une petite cible puis on l'agrandit avec un flou.
-        const S = this.small!;
-        this.bind(S, S.w, S.h);
-        this.setBlend('none');
-        const cover = Math.max(S.w / op.src.w, S.h / op.src.h);
-        this.draw(S, op.src, { cx: S.w / 2, cy: S.h / 2, w: op.src.w * cover, h: op.src.h * cover, rotation: 0, flipH: op.flipH, flipV: op.flipV });
-        this.bind(A, W, H);
-        this.setBlend('normal');
-        this.draw(A, { tex: S.tex, w: S.w, h: S.h }, {
-          cx: W / 2, cy: H / 2, w: W, h: H, rotation: 0, srcFlipY: true, srcPremult: true,
-          blur: 0.6, opacity: op.opacity, grade: { ...NEUTRAL, exposure: -0.25 },
-        });
+      if (op.effects?.length) {
+        const layer = this.renderIsolated({ ...op, opacity: 1 }, 0, 1, W, H);
+        if (layer) this.composite(A, layer, op.opacity, op.blend);
+      } else {
+        this.drawLayerInto(A, op, 1, op.blend);
       }
-      this.bind(A, W, H);
-      this.setBlend(op.blend);
-      this.draw(A, op.src, op);
     }
 
     this.bind(null, W, H);
@@ -544,13 +796,15 @@ export class Compositor {
 
   dispose() {
     const gl = this.gl;
-    for (const t of [this.a, this.b, this.small]) {
+    for (const t of [this.a, this.b, this.small, ...this.pool]) {
       if (!t) continue;
       gl.deleteFramebuffer(t.fbo);
       gl.deleteTexture(t.tex);
     }
     for (const l of this.luts.values()) gl.deleteTexture(l.tex);
     this.luts.clear();
+    for (const p of this.programs.values()) if (p) gl.deleteProgram(p.prog);
+    this.programs.clear();
     gl.getExtension('WEBGL_lose_context')?.loseContext();
   }
 }

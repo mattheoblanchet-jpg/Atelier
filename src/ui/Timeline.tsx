@@ -2,12 +2,12 @@
 
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
-  Copy, Eye, EyeOff, Flag, Lock, Magnet, Maximize, Plus, Scissors, Trash2, Unlink, Unlock, Volume2, VolumeX, X,
+  Copy, Eye, EyeOff, Flag, Lock, Magnet, Maximize, Plus, Scissors, Snowflake, Trash2, Unlink, Unlock, Volume2, VolumeX, X,
 } from 'lucide-react';
 import type { Asset, Clip, Project, Track } from '../types';
 import { endMerge, select, update, useEditor } from '../state/store';
 import {
-  addAssetClip, addMarker, addTrack, deleteClips, detachAudio, duplicateClips, moveClips, removeMarker, removeTrack,
+  addAssetClip, addMarker, addTrack, deleteClips, detachAudio, duplicateClips, freezeFrame, moveClips, removeMarker, removeTrack,
   splitAt, trackAccepts, trimClip, updateTrack,
 } from '../state/actions';
 import { clipEnd, fmtTime, projectDuration } from '../engine/timeline';
@@ -430,6 +430,9 @@ export function Timeline() {
           onClick={() => detachAudio(sel[0].id)}
         >
           <Unlink size={16} />
+        </button>
+        <button className="tool" title="Arrêt sur image au curseur (F)" onClick={() => freezeFrame(useEditor.getState().time)}>
+          <Snowflake size={16} />
         </button>
         <span className="sep" />
         <button className="tool" title="Ajouter un repère (M)" onClick={() => addMarker(useEditor.getState().time)}>

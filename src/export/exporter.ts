@@ -27,7 +27,8 @@ import {
 import type { Clip, Project } from '../types';
 import { Compositor } from '../engine/compositor';
 import { FrameRenderer } from '../engine/frame';
-import { audioGain, audioWindows, projectDuration, sourceTime, trackWindows, type AudioWindow } from '../engine/timeline';
+import { audioGain, audioWindows, isGLTransition, projectDuration, sourceTime, trackWindows, type AudioWindow } from '../engine/timeline';
+import { loadTransitions } from '../engine/gltransitions';
 import { ensureFonts } from '../engine/text';
 import { getBitmap, getFile, getLut } from '../media/registry';
 
@@ -39,6 +40,10 @@ export interface ExportOptions {
   fps: number;
   quality: ExportQuality;
   format: 'mp4' | 'webm';
+  /** Codec vidéo imposé (sinon le meilleur disponible). */
+  videoCodec?: VideoCodec;
+  /** Débit vidéo en bits/s (sinon déduit de la qualité). */
+  bitrate?: number;
   range?: [number, number];
   saveHandle?: FileSystemFileHandle;
   signal: AbortSignal;
@@ -56,8 +61,10 @@ export interface ExportResult {
 const QUALITY = { low: QUALITY_LOW, medium: QUALITY_MEDIUM, high: QUALITY_HIGH, 'very-high': QUALITY_VERY_HIGH };
 const SAMPLE_RATE = 48000;
 
-export async function pickCodecs(format: 'mp4' | 'webm', width: number, height: number) {
-  const videoList: VideoCodec[] = format === 'mp4' ? ['avc', 'hevc', 'vp9', 'av1'] : ['vp9', 'vp8', 'av1'];
+export const CODECS_FOR: Record<'mp4' | 'webm', VideoCodec[]> = { mp4: ['avc', 'hevc', 'av1', 'vp9'], webm: ['vp9', 'av1', 'vp8'] };
+
+export async function pickCodecs(format: 'mp4' | 'webm', width: number, height: number, preferred?: VideoCodec) {
+  const videoList: VideoCodec[] = preferred ? [preferred] : CODECS_FOR[format];
   const audioList: AudioCodec[] = format === 'mp4' ? ['aac', 'opus'] : ['opus'];
   const video = await getFirstEncodableVideoCodec(videoList, { width, height });
   const audio = await getFirstEncodableAudioCodec(audioList, { numberOfChannels: 2, sampleRate: SAMPLE_RATE });
@@ -242,16 +249,17 @@ export async function exportVideo(project: Project, opts: ExportOptions): Promis
   if (duration <= 0) throw new Error('La timeline est vide.');
   const total = Math.max(1, Math.round(duration * fps));
 
-  const codecs = await pickCodecs(opts.format, width, height);
+  const codecs = await pickCodecs(opts.format, width, height, opts.videoCodec);
   if (!codecs.video) {
     throw new Error(
       opts.format === 'mp4'
-        ? "Ce navigateur ne sait pas encoder de MP4 à cette résolution. Essaie le format WebM, une résolution plus basse, ou Chrome/Safari à jour."
-        : "Ce navigateur ne sait pas encoder de WebM. Essaie le format MP4.",
+        ? `Ce navigateur ne sait pas encoder ${opts.videoCodec ? 'ce codec' : 'de MP4'} en ${width}×${height}. Essaie un autre codec, une résolution plus basse, ou Chrome/Safari à jour.`
+        : `Ce navigateur ne sait pas encoder ${opts.videoCodec ? 'ce codec' : 'de WebM'} en ${width}×${height}. Essaie le format MP4.`,
     );
   }
 
   onProgress(0, 'Préparation…');
+  if (p.clips.some((c) => isGLTransition(c.transition?.type))) await loadTransitions();
   await ensureFonts(p.clips.filter((c) => c.text).map((c) => c.text!));
   for (const a of p.assets) {
     if (a.kind === 'image') await getBitmap(a.id).catch(() => null);
@@ -286,7 +294,7 @@ export async function exportVideo(project: Project, opts: ExportOptions): Promis
   const output = new Output({ format, target });
   const videoSource = new CanvasSource(canvas, {
     codec: codecs.video,
-    bitrate: QUALITY[opts.quality],
+    bitrate: opts.bitrate ?? QUALITY[opts.quality],
     keyFrameInterval: 2,
   });
   output.addVideoTrack(videoSource, { frameRate: fps });
@@ -375,4 +383,86 @@ export async function exportVideo(project: Project, opts: ExportOptions): Promis
   const blob = target instanceof BufferTarget && target.buffer ? new Blob([target.buffer], { type: mime }) : null;
   onProgress(1, 'Terminé !');
   return { blob, mime, extension: opts.format, videoCodec: codecs.video, audioCodec: audioSource ? codecs.audio : null };
+}
+
+// ---------- Export du son seul (WAV) ----------
+
+function encodeWav(buf: AudioBuffer): Blob {
+  const ch = Math.min(2, buf.numberOfChannels);
+  const n = buf.length;
+  const bytes = 44 + n * ch * 2;
+  const out = new DataView(new ArrayBuffer(bytes));
+  const str = (o: number, t: string) => [...t].forEach((c, i) => out.setUint8(o + i, c.charCodeAt(0)));
+  str(0, 'RIFF');
+  out.setUint32(4, bytes - 8, true);
+  str(8, 'WAVE');
+  str(12, 'fmt ');
+  out.setUint32(16, 16, true);
+  out.setUint16(20, 1, true);
+  out.setUint16(22, ch, true);
+  out.setUint32(24, buf.sampleRate, true);
+  out.setUint32(28, buf.sampleRate * ch * 2, true);
+  out.setUint16(32, ch * 2, true);
+  out.setUint16(34, 16, true);
+  str(36, 'data');
+  out.setUint32(40, n * ch * 2, true);
+  const data = Array.from({ length: ch }, (_, c) => buf.getChannelData(c));
+  let o = 44;
+  for (let i = 0; i < n; i++) {
+    for (let c = 0; c < ch; c++) {
+      const v = Math.max(-1, Math.min(1, data[c][i]));
+      out.setInt16(o, v < 0 ? v * 0x8000 : v * 0x7fff, true);
+      o += 2;
+    }
+  }
+  return new Blob([out.buffer], { type: 'audio/wav' });
+}
+
+export async function exportAudioWav(project: Project, range: [number, number], signal: AbortSignal, onProgress: (f: number) => void): Promise<Blob> {
+  const mixed = await mixAudio(project, range[0], range[1], onProgress, signal);
+  if (!mixed) throw new Error("Il n'y a pas de son dans cette partie du montage.");
+  return encodeWav(mixed);
+}
+
+// ---------- Export d'une image fixe (PNG) ----------
+
+export async function exportFrame(project: Project, t: number, width: number, height: number): Promise<Blob> {
+  const p = project;
+  if (p.clips.some((c) => isGLTransition(c.transition?.type))) await loadTransitions();
+  await ensureFonts(p.clips.filter((c) => c.text).map((c) => c.text!));
+  for (const a of p.assets) if (a.kind === 'image') await getBitmap(a.id).catch(() => null);
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const comp = new Compositor(canvas);
+  const frames = new FrameRenderer(comp);
+  for (const a of p.assets) {
+    if (a.kind !== 'lut') continue;
+    const lut = await getLut(a.id).catch(() => null);
+    if (lut) comp.setLut(a.id, lut.size, lut.data);
+  }
+  const sources = new Map<string, { source: TexImageSource; w: number; h: number }>();
+  const inputs: Input[] = [];
+  try {
+    for (const track of p.tracks) {
+      if (track.kind !== 'video' || track.hidden) continue;
+      for (const w of trackWindows(p, track)) {
+        if (w.clip.type !== 'video' || !w.clip.assetId || t < w.from || t >= w.to) continue;
+        const file = getFile(w.clip.assetId);
+        if (!file) continue;
+        const input = new Input({ source: new BlobSource(file), formats: ALL_FORMATS });
+        inputs.push(input);
+        const vt = await input.getPrimaryVideoTrack();
+        if (!vt || !(await vt.canDecode())) continue;
+        const wc = await new CanvasSink(vt).getCanvas(Math.max(0, sourceTime(w.clip, t)));
+        if (wc) sources.set(w.clip.id, { source: wc.canvas as TexImageSource, w: wc.canvas.width, h: wc.canvas.height });
+      }
+    }
+    frames.render(p, t, (layer) => sources.get(layer.clip.id) ?? null);
+    return await new Promise<Blob>((res, rej) => canvas.toBlob((b) => (b ? res(b) : rej(new Error('Capture impossible'))), 'image/png'));
+  } finally {
+    inputs.forEach((i) => i.dispose());
+    frames.dispose();
+    comp.dispose();
+  }
 }

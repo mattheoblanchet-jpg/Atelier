@@ -10,6 +10,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "^1.16.0",
     "immer": "^11.2.14",
     "lucide-react": "^1.86.0",
     "mediabunny": "^1.66.5",

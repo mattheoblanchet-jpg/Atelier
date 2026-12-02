@@ -5,7 +5,7 @@ import { produce, type Draft } from 'immer';
 import type { Project } from '../types';
 import { makeProject } from './defaults';
 
-export type LeftTab = 'media' | 'audio' | 'text' | 'effects' | 'transitions';
+export type LeftTab = 'media' | 'audio' | 'text' | 'stickers' | 'effects' | 'filters' | 'transitions';
 
 interface EditorState {
   project: Project;
@@ -22,6 +22,9 @@ interface EditorState {
   leftTab: LeftTab;
   toast: { id: number; text: string; kind: 'info' | 'error' } | null;
   exportOpen: boolean;
+  assistantOpen: boolean;
+  /** Regroupement en cours : toutes les modifications forment une seule étape d'historique. */
+  batch: { pushed: boolean } | null;
 }
 
 export const useEditor = create<EditorState>(() => ({
@@ -38,6 +41,8 @@ export const useEditor = create<EditorState>(() => ({
   leftTab: 'media',
   toast: null,
   exportOpen: false,
+  assistantOpen: false,
+  batch: null,
 }));
 
 const HISTORY_MAX = 200;
@@ -54,14 +59,24 @@ export function update(fn: (p: Draft<Project>) => void, mergeKey?: string) {
   });
   if (next === s.project) return;
   const now = performance.now();
-  const merge = mergeKey != null && mergeKey === s.mergeKey && now - s.mergeAt < 1500;
+  const merge = (s.batch?.pushed ?? false) || (mergeKey != null && mergeKey === s.mergeKey && now - s.mergeAt < 1500);
   useEditor.setState({
     project: next,
     past: merge ? s.past : [...s.past.slice(-HISTORY_MAX + 1), s.project],
     future: [],
     mergeKey: mergeKey ?? null,
     mergeAt: now,
+    batch: s.batch ? { pushed: true } : null,
   });
+}
+
+/** Démarre un regroupement : un seul « Annuler » défera tout ce qui suit jusqu'à endBatch(). */
+export const beginBatch = () => useEditor.setState({ batch: { pushed: false }, mergeKey: null });
+/** Termine le regroupement. Renvoie true si quelque chose a été modifié. */
+export function endBatch(): boolean {
+  const pushed = useEditor.getState().batch?.pushed ?? false;
+  useEditor.setState({ batch: null, mergeKey: null });
+  return pushed;
 }
 
 /** Termine un regroupement en cours : la prochaine modification créera une nouvelle étape. */

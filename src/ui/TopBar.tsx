@@ -1,7 +1,7 @@
 // Barre du haut : projets, annuler/rétablir, format, export.
 
 import { useEffect, useState } from 'react';
-import { ChevronDown, Download, FolderOpen, Plus, Redo2, Trash2, Undo2 } from 'lucide-react';
+import { ChevronDown, Download, FolderOpen, Plus, Redo2, Sparkles, Trash2, Undo2 } from 'lucide-react';
 import { redo, undo, update, useEditor, endMerge } from '../state/store';
 import { listProjects, type ProjectSummary } from '../persist/db';
 import { newProject, openProject, removeProject, saveNow } from '../persist/session';
@@ -15,6 +15,7 @@ export function TopBar() {
   const h = useEditor((s) => s.project.height);
   const canUndo = useEditor((s) => s.past.length > 0);
   const canRedo = useEditor((s) => s.future.length > 0);
+  const assistantOpen = useEditor((s) => s.assistantOpen);
   const [menu, setMenu] = useState(false);
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
   const ratio = RATIOS.find((r) => Math.abs(r.w / r.h - w / h) < 0.01);
@@ -84,6 +85,9 @@ export function TopBar() {
       </button>
       <button className="icon-btn" title="Rétablir (Ctrl/Cmd+Maj+Z)" disabled={!canRedo} onClick={redo}>
         <Redo2 size={18} />
+      </button>
+      <button className={`btn ai-btn ${assistantOpen ? 'active' : ''}`} onClick={() => useEditor.setState({ assistantOpen: !assistantOpen })} title="Assistant IA">
+        <Sparkles size={16} /> Assistant IA
       </button>
       <button className="btn primary" onClick={() => useEditor.setState({ exportOpen: true })}>
         <Download size={16} /> Exporter
