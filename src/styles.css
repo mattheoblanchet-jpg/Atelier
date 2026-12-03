@@ -127,14 +127,10 @@ textarea {
   margin-right: 8px;
 }
 .logo {
-  display: grid;
-  place-items: center;
+  display: block;
   width: 26px;
   height: 26px;
   border-radius: 7px;
-  background: var(--accent);
-  color: #fff;
-  font-size: 12px;
 }
 .project-name {
   background: transparent;
@@ -3691,4 +3687,20 @@ body {
   flex: 1 0 auto;
   padding: 7px 7px;
   font-size: 12.5px;
+}
+
+/* ---------- Application de bureau ---------- */
+
+/* Mac : la barre du haut sert de barre de titre (on peut y déplacer la fenêtre) ; place pour les boutons rouge/orange/vert. */
+.desktop-darwin .topbar {
+  padding-left: 82px;
+  -webkit-app-region: drag;
+}
+.desktop-darwin.fullscreen .topbar {
+  padding-left: 12px;
+}
+.desktop-darwin .topbar > :not(.grow):not(.brand),
+.desktop-darwin .topbar .menu,
+.desktop-darwin .topbar .menu-back {
+  -webkit-app-region: no-drag;
 }

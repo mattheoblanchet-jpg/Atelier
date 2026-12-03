@@ -6,6 +6,7 @@ import { MODELS, newConversation, saveSettings, send, stop, undoAssistant, useAI
 import { clearMemory, removeMemory, useMemory } from '../ai/memory';
 import { useEditor } from '../state/store';
 import { Row, Segmented, Select } from './controls';
+import { storedHere } from '../platform';
 
 const SUGGESTIONS = [
   'Coupe les silences de ma vidéo face caméra',
@@ -40,7 +41,7 @@ function SettingsView({ onClose }: { onClose: () => void }) {
         L'assistant utilise l'API d'Anthropic avec <strong>ta propre clé</strong>. Elle se crée sur <strong>console.anthropic.com</strong> → « API Keys ».
         L'API est facturée à l'usage, séparément de l'abonnement claude.ai (certains abonnements Max incluent des crédits API à réclamer dans les réglages de facturation de claude.ai).
       </p>
-      <p className="hint">Ta clé reste dans ce navigateur et n'est envoyée qu'à Anthropic. Ne la partage pas : tes amis doivent utiliser la leur.</p>
+      <p className="hint">Ta clé reste {storedHere} et n'est envoyée qu'à Anthropic. Ne la partage pas : tes amis doivent utiliser la leur.</p>
       <input className="text-input" type="password" placeholder="sk-ant-…" value={key} onChange={(e) => setKey(e.target.value)} autoComplete="off" />
       <button className="btn primary full" onClick={() => { saveSettings({ apiKey: key.trim() }); onClose(); }} disabled={!key.trim()}>
         Enregistrer la clé

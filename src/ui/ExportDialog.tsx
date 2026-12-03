@@ -10,6 +10,8 @@ import { CODECS_FOR, exportAudioWav, exportFrame, exportVideo, pickCodecs, type 
 import { clipEnd, fmtTime, projectDuration } from '../engine/timeline';
 import { Row, Segmented, Select, Slider } from './controls';
 import { player } from '../engine/player';
+import { busy } from '../desktop';
+import { isDesktopApp } from '../platform';
 
 const CODEC_NAMES: Record<string, string> = { avc: 'H.264', hevc: 'H.265 (HEVC)', vp9: 'VP9', vp8: 'VP8', av1: 'AV1', aac: 'AAC', opus: 'Opus' };
 const RESOLUTIONS = [
@@ -66,6 +68,10 @@ export function ExportDialog() {
   const [mbps, setMbps] = useState(20);
   const [range, setRange] = useState<Range>('all');
   const [phase, setPhase] = useState<Phase>({ kind: 'setup' });
+  useEffect(() => {
+    busy.export = phase.kind === 'running';
+    return () => void (busy.export = false);
+  }, [phase.kind]);
   const [support, setSupport] = useState('');
   const [resOk, setResOk] = useState<Record<number, boolean>>({});
   const abort = useRef<AbortController | null>(null);
@@ -170,6 +176,8 @@ export function ExportDialog() {
         try {
           saveHandle = await w.showSaveFilePicker({
             suggestedName: fileName,
+            id: 'atelier-export',
+            startIn: 'videos',
             types: [{ description: format.toUpperCase(), accept: { [format === 'mp4' ? 'video/mp4' : 'video/webm']: [`.${format}`] } }],
           });
         } catch (e) {
@@ -340,7 +348,7 @@ export function ExportDialog() {
               <Download size={18} /> Exporter
             </button>
             {duration <= 0 && mode !== 'frame' && <p className="hint">Ajoute des clips à la timeline pour pouvoir exporter.</p>}
-            {mode === 'video' && short >= 2160 && <p className="hint">En 4K et plus, garde l'onglet ouvert et branche ton appareil : c'est long et gourmand.</p>}
+            {mode === 'video' && short >= 2160 && <p className="hint">En 4K et plus, garde {isDesktopApp ? 'Atelier' : "l'onglet"} ouvert et branche ton appareil : c'est long et gourmand.</p>}
             {mode === 'video' && !('showSaveFilePicker' in window) && estimatedMb > 1200 && (
               <p className="hint warn-text">Sur iPad / Safari, la vidéo est préparée en mémoire avant d'être enregistrée : au-delà d'environ 1,5 Go, l'export peut échouer. Baisse la résolution ou la qualité, ou exporte en plusieurs parties (entre repères).</p>
             )}
@@ -356,7 +364,7 @@ export function ExportDialog() {
               <span>{phase.label}</span>
               <span className="muted">{eta}</span>
             </div>
-            <p className="hint">Garde cet onglet ouvert pendant l'export. Ton ordinateur fait tout le travail, rien n'est envoyé sur internet.</p>
+            <p className="hint">Garde {isDesktopApp ? 'Atelier' : 'cet onglet'} ouvert pendant l'export. Ton ordinateur fait tout le travail, rien n'est envoyé sur internet.</p>
             <button className="btn ghost full" onClick={() => abort.current?.abort()}>
               Annuler
             </button>
@@ -371,7 +379,7 @@ export function ExportDialog() {
             </p>
             {phase.url && (
               <a className="btn primary full" href={phase.url} download={phase.name}>
-                <Download size={16} /> Télécharger à nouveau
+                <Download size={16} /> {isDesktopApp ? 'Enregistrer une autre copie' : 'Télécharger à nouveau'}
               </a>
             )}
             {!phase.url && <p className="hint">Le fichier a été enregistré à l'emplacement choisi.</p>}
@@ -414,6 +422,11 @@ function YoutubeUpload({ blob, title, description }: { blob: Blob; title: string
       <strong>Publier sur YouTube</strong>
       {!getClientId() && (
         <p className="hint">Première fois : il faut un « ID client OAuth » Google (gratuit, 5 minutes). Le guide pas à pas est dans le README du projet, section « Envoi sur YouTube ».</p>
+      )}
+      {isDesktopApp && (
+        <p className="hint">
+          La connexion à Google s'ouvre dans ton navigateur habituel. Dans la console Google, ajoute à ton ID client l'« URI de redirection » <code>http://localhost:47835/youtube</code>.
+        </p>
       )}
       <input className="text-input" placeholder="ID client Google (….apps.googleusercontent.com)" value={clientId} onChange={(e) => { setCid(e.target.value); setClientId(e.target.value); }} />
       <input className="text-input" value={t} onChange={(e) => setT(e.target.value)} placeholder="Titre" />

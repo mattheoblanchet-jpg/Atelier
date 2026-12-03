@@ -1,7 +1,10 @@
 // Envoi direct sur YouTube (API YouTube Data v3).
 // Nécessite un « ID client OAuth » Google, à créer une fois (voir le README) et à coller dans les réglages.
 
+import { desktop } from '../desktop';
+
 const KEY = 'atelier.youtube.clientId';
+const SCOPE = 'https://www.googleapis.com/auth/youtube.upload';
 
 export const getClientId = () => {
   try {
@@ -39,11 +42,14 @@ function loadGis(): Promise<void> {
 }
 
 async function token(clientId: string): Promise<string> {
+  // Application de bureau : Google refuse les connexions dans une fenêtre intégrée,
+  // la connexion se fait donc dans le navigateur habituel.
+  if (desktop) return desktop.googleToken(clientId, SCOPE);
   await loadGis();
   return new Promise((res, rej) => {
     const c = window.google!.accounts.oauth2.initTokenClient({
       client_id: clientId,
-      scope: 'https://www.googleapis.com/auth/youtube.upload',
+      scope: SCOPE,
       callback: (r) => (r.access_token ? res(r.access_token) : rej(new Error(r.error || 'Connexion refusée'))),
     });
     c.requestAccessToken();

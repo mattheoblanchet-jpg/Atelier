@@ -1,35 +1,45 @@
 {
   "name": "atelier",
+  "productName": "Atelier",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.7.0",
+  "description": "Atelier — logiciel de montage vidéo personnel (Mac, Windows, Linux, iPad et navigateur).",
+  "author": "Atelier",
+  "homepage": "./",
   "type": "module",
+  "main": "electron/main.cjs",
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
     "predev": "node scripts/copy-assets.mjs",
-    "prebuild": "node scripts/copy-assets.mjs"
+    "prebuild": "node scripts/copy-assets.mjs",
+    "app": "npm run build && electron .",
+    "dist:mac": "npm run build && electron-builder --mac --publish never",
+    "dist:win": "npm run build && electron-builder --win --publish never",
+    "dist:linux": "npm run build && electron-builder --linux --publish never",
+    "app:dev": "node scripts/app-dev.mjs"
   },
-  "dependencies": {
+  "dependencies": {},
+  "devDependencies": {
     "@anthropic-ai/sdk": "^1.16.0",
     "@huggingface/transformers": "^4.3.2",
     "@mediabunny/aac-encoder": "^1.66.5",
     "@mediapipe/tasks-vision": "^1.2.3",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "electron": "45.4.1",
+    "electron-builder": "26.18.1",
     "fflate": "^0.8.3",
     "immer": "^11.2.14",
     "lucide-react": "^1.86.0",
     "mediabunny": "^1.66.5",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
-    "zustand": "^5.1.0"
-  },
-  "devDependencies": {
-    "@types/react": "^19.3.3",
-    "@types/react-dom": "^19.3.0",
-    "@vitejs/plugin-react": "^6.3.1",
     "typescript": "^7.0.2",
-    "vite": "^8.4.1"
-  },
-  "description": "Atelier — logiciel de montage vidéo personnel, dans le navigateur."
+    "vite": "^8.4.1",
+    "zustand": "^5.1.0"
+  }
 }

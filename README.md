@@ -1,10 +1,11 @@
 # Atelier — mon logiciel de montage vidéo
 
-Un logiciel de montage vidéo personnel qui tourne dans le navigateur (Chrome, Edge ou Safari récents),
-sur Mac comme sur PC. **Tes vidéos ne quittent jamais ton ordinateur** : tout se passe en local,
-rien n'est envoyé sur internet.
+Un logiciel de montage vidéo personnel, **à installer sur Mac, Windows ou Linux** (voir
+[Installer le logiciel](#installer-le-logiciel-mac-windows-linux)), ou à utiliser sans rien installer dans le
+navigateur (Chrome, Edge ou Safari récents) et sur iPad. **Tes vidéos ne quittent jamais ton ordinateur** :
+tout se passe en local, rien n'est envoyé sur internet.
 
-## Ce qu'il sait faire (version 0.6)
+## Ce qu'il sait faire (version 0.7)
 
 **Montage**
 - Timeline multipiste : glisser-déposer, rogner, couper (`S`), aimantation, repères (chapitres YouTube)
@@ -86,10 +87,53 @@ rien n'est envoyé sur internet.
 - **Envoi direct sur YouTube** (voir plus bas)
 - **Fichiers projet `.atelier`** (avec ou sans médias) pour sauvegarder, changer d'ordinateur ou partager
 
+**Logiciel de bureau (Mac, Windows, Linux)**
+- Une vraie application, avec son icône, ses menus (Fichier, Édition, Affichage…) et ses raccourcis habituels
+- **Double-clic sur un fichier `.atelier`** pour l'ouvrir ; projets récents dans le Dock / la barre des tâches
+- Import et export directement **depuis / vers les dossiers de ton ordinateur** (Vidéos, Documents…), sans passer par « Téléchargements »
+- Exports à pleine vitesse même quand la fenêtre est en arrière-plan ; Atelier prévient avant de quitter pendant un export
+- Montage et export **sans connexion internet** (internet ne sert qu'à l'assistant IA, aux bruitages en ligne,
+  à l'envoi YouTube et au premier téléchargement des polices et de la reconnaissance vocale)
+
 **Confort**
 - **Proxys** : copies légères des vidéos lourdes pour un aperçu fluide (l'export utilise les originaux)
 - **Visite guidée** (bouton `?`), **raccourcis clavier personnalisables** (icône clavier)
 - **Assistant IA (Claude)** qui sait utiliser toutes ces fonctions
+
+## Installer le logiciel (Mac, Windows, Linux)
+
+Les installateurs sont fabriqués automatiquement par GitHub et rangés dans la page **Releases** du projet
+(colonne de droite sur GitHub → « Releases » → dernière version → « Assets ») :
+
+| Ordinateur | Fichier |
+| --- | --- |
+| Mac avec puce Apple (M1, M2, M3, M4…) | `Atelier-0.7.0-mac-arm64.dmg` |
+| Mac avec processeur Intel | `Atelier-0.7.0-mac-x64.dmg` |
+| Windows 10 / 11 | `Atelier-0.7.0-win-x64.exe` |
+| Linux | `Atelier-0.7.0-linux-x86_64.AppImage` |
+
+**Sur Mac**
+1. Ouvre le `.dmg` et glisse **Atelier** sur le dossier **Applications**.
+2. Premier lancement : macOS affiche « Atelier ne peut pas être ouvert » (l'appli n'est pas enregistrée chez Apple,
+   ce qui coûte 99 €/an). Clique sur **OK**, puis **Réglages Système → Confidentialité et sécurité** → en bas,
+   **« Ouvrir quand même »**. À faire une seule fois.
+
+**Sur Windows**
+1. Lance le `.exe`. Si « Windows a protégé votre ordinateur » s'affiche : **Informations complémentaires** →
+   **Exécuter quand même** (même raison : pas de certificat payant).
+2. Choisis le dossier d'installation ; une icône Atelier est ajoutée sur le Bureau et dans le menu Démarrer.
+
+**Sur Linux** : rends le fichier exécutable (`chmod +x Atelier-*.AppImage`) puis double-clique dessus.
+
+**Tes projets** sont enregistrés automatiquement dans le logiciel (menu **Projets**). `Cmd/Ctrl+S` force
+l'enregistrement, **Fichier → Enregistrer une copie** crée un fichier `.atelier` (à garder, à copier sur un autre
+ordinateur ou à envoyer) qui s'ouvre ensuite d'un double-clic. Le logiciel et la version web ne partagent pas
+leurs projets : passe de l'un à l'autre avec un fichier `.atelier`.
+
+**Nouvelle version** : quand la version change dans `package.json` et que le code arrive sur la branche `main`,
+GitHub fabrique les nouveaux installateurs (≈ 15 minutes, onglet **Actions**). Tu peux aussi lancer la fabrication
+à la main : onglet **Actions** → **Fabriquer le logiciel** → **Run workflow**. Télécharge et installe par-dessus
+l'ancienne version : tes projets sont conservés.
 
 ## Sur iPad
 
@@ -97,7 +141,7 @@ Atelier fonctionne dans Safari sur iPad (iPadOS 17 ou plus récent conseillé) :
 
 1. Ouvre l'adresse d'Atelier dans Safari.
 2. Bouton **Partager** → **Sur l'écran d'accueil** : Atelier s'ouvre alors en plein écran comme une vraie appli,
-   et Safari ne supprime pas tes projets.
+   avec son icône, fonctionne **même sans connexion** une fois ouvert une première fois, et Safari ne supprime pas tes projets.
 3. Au doigt : **appui long** sur un clip pour le déplacer, glisser pour faire défiler, **pincer** la timeline pour zoomer,
    pincer / tourner à deux doigts dans l'aperçu pour agrandir ou faire pivoter un élément.
 4. En portrait, la bibliothèque et les réglages s'ouvrent avec les deux boutons en haut de l'écran.
@@ -156,7 +200,10 @@ Tu peux importer n'importe quel fichier audio de ton ordinateur (MP3, WAV, M4A�
 2. « API et services » → « Bibliothèque » → active **YouTube Data API v3**.
 3. « Écran de consentement OAuth » : type « Externe », ajoute ton adresse Gmail comme utilisateur de test.
 4. « Identifiants » → « Créer des identifiants » → « ID client OAuth » → type **Application Web**,
-   origine JavaScript autorisée : l'adresse de ton Atelier (ex. `https://ton-pseudo.github.io`).
+   - pour la version web : **origine JavaScript autorisée** = l'adresse de ton Atelier (ex. `https://ton-pseudo.github.io`) ;
+   - pour le logiciel de bureau : **URI de redirection autorisée** = `http://localhost:47835/youtube`
+     (la connexion à Google s'ouvre alors dans ton navigateur habituel, puis revient toute seule dans Atelier).
+   Un même ID client peut servir aux deux.
 5. Copie l'ID client (`….apps.googleusercontent.com`) et colle-le dans la fenêtre d'export d'Atelier.
 
 ## Lancer le projet sur ton ordinateur (pour le développement)
@@ -165,12 +212,19 @@ Il faut [Node.js](https://nodejs.org) (version 20 ou plus).
 
 ```bash
 npm install
-npm run dev      # ouvre http://localhost:5173
-npm run build    # version finale dans dist/
+npm run dev          # version web : ouvre http://localhost:5173
+npm run build        # version web finale dans dist/
+
+npm run app          # lance le logiciel de bureau (compile puis ouvre la fenêtre)
+npm run app:dev      # logiciel de bureau branché sur « npm run dev » (modifications visibles tout de suite)
+npm run dist:mac     # fabrique l'installateur Mac (.dmg) dans release/ — à lancer sur un Mac
+npm run dist:win     # fabrique l'installateur Windows (.exe) — à lancer sur Windows
+npm run dist:linux   # fabrique l'AppImage Linux
 ```
 
 Chaque mise à jour poussée sur la branche `main` est publiée automatiquement sur GitHub Pages
-(voir `.github/workflows/deploy.yml`).
+(voir `.github/workflows/deploy.yml`), et les installateurs sont fabriqués quand la version change
+(`.github/workflows/release.yml`).
 
 Astuce : ajoute `?debug` à l'adresse pour avoir les outils de diagnostic dans la console (`window.atelier`).
 
@@ -196,6 +250,10 @@ Astuce : ajoute `?debug` à l'adresse pour avoir les outils de diagnostic dans l
 | `src/engine/drawing.ts` | Les pinceaux de l'outil Dessin (pression, inclinaison, tracé animé) |
 | `src/persist/` | Sauvegarde locale (IndexedDB) |
 | `src/ui/` | Interface (React) |
+| `electron/` | Logiciel de bureau : fenêtre, menus, fichiers `.atelier`, enregistrement sur le disque, connexion Google |
+| `src/desktop.ts` | Le lien entre l'appli et le logiciel de bureau (commandes des menus, ouverture de fichiers) |
+| `electron-builder.yml`, `build/` | Fabrication des installateurs (icône, association des fichiers `.atelier`) |
+| `public/sw.js`, `public/manifest.webmanifest` | Version web installable et utilisable hors ligne (iPad, Chrome) |
 
 L'aperçu et l'export utilisent exactement le même moteur : ce que tu vois est ce que tu exportes.
 
@@ -203,7 +261,8 @@ L'aperçu et l'export utilisent exactement le même moteur : ce que tu vois est 
 
 - Montage multicaméra, clips imbriqués
 - Masques dessinés à la main, rotoscopie
-- Version application de bureau (Windows / Mac)
+- Mises à jour automatiques du logiciel (sans retélécharger l'installateur)
+- Signature Apple / Microsoft pour supprimer l'avertissement au premier lancement (comptes payants)
 
 ## Licences des ressources incluses
 
@@ -211,5 +270,7 @@ L'aperçu et l'export utilisent exactement le même moteur : ce que tu vois est 
   (voir `public/data/gl-transitions-LICENSE.txt` ; auteur et licence de chaque transition dans `public/data/transitions.json`).
 - IA d'image : [MediaPipe](https://github.com/google-ai-edge/mediapipe) (Apache 2.0), modèles « selfie segmenter », « BlazeFace » et « Face Landmarker » dans `public/models`.
 - Reconnaissance vocale : [transformers.js](https://github.com/huggingface/transformers.js) (Apache 2.0) et modèles Whisper (MIT), téléchargés au premier usage.
+- Logiciel de bureau : [Electron](https://www.electronjs.org) (MIT), installateurs fabriqués avec
+  [electron-builder](https://www.electron.build) (MIT).
 - Liste des polices : métadonnées Google Fonts (paquet `google-font-metadata`, MIT). Les polices elles-mêmes sont
   chargées depuis Google Fonts, sous leurs licences libres (OFL / Apache).

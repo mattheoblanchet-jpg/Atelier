@@ -1,0 +1,71 @@
+# Fabrication des installateurs : npm run dist:mac / dist:win / dist:linux
+# (ou automatiquement par GitHub Actions à chaque version, voir .github/workflows/release.yml)
+appId: com.atelier.montage
+productName: Atelier
+copyright: Atelier
+directories:
+  output: release
+  buildResources: build
+files:
+  - dist/**/*
+  - electron/**/*
+  - package.json
+# Toutes les bibliothèques sont déjà incluses dans dist/ par Vite : aucun node_modules à embarquer.
+asar: true
+# Pas de publication automatique par electron-builder : c'est GitHub Actions qui range les installateurs dans « Releases ».
+publish: null
+artifactName: ${productName}-${version}-${os}-${arch}.${ext}
+fileAssociations:
+  - ext: atelier
+    name: Projet Atelier
+    description: Projet de montage Atelier
+    role: Editor
+    mimeType: application/x-atelier-project
+
+mac:
+  category: public.app-category.video
+  target:
+    - target: dmg
+      arch: [arm64, x64]
+  # Signature « ad hoc » : pas de compte Apple Developer nécessaire, mais macOS demandera
+  # une confirmation au premier lancement (clic droit → Ouvrir).
+  identity: '-'
+  hardenedRuntime: false
+  gatekeeperAssess: false
+  notarize: false
+  extendInfo:
+    NSMicrophoneUsageDescription: Atelier utilise le micro pour enregistrer des voix off et des sons.
+dmg:
+  title: ${productName} ${version}
+  contents:
+    - x: 140
+      y: 190
+    - x: 400
+      y: 190
+      type: link
+      path: /Applications
+
+win:
+  target:
+    - target: nsis
+      arch: [x64]
+  # Pas de certificat : Windows affichera « Windows a protégé votre ordinateur » → Informations complémentaires → Exécuter quand même.
+  signAndEditExecutable: true
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: always
+  createStartMenuShortcut: true
+  shortcutName: Atelier
+  installerLanguages: [fr_FR]
+  language: '1036'
+  deleteAppDataOnUninstall: false
+
+linux:
+  target:
+    - target: AppImage
+      arch: [x64]
+  category: AudioVideo
+  synopsis: Logiciel de montage vidéo
+  executableName: atelier

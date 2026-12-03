@@ -13,6 +13,7 @@ import { ShortcutsDialog } from './ui/ShortcutsDialog';
 import { SoundStudio } from './ui/SoundStudio';
 import { Tour } from './ui/Tour';
 import { setLayout, useLayout } from './state/layout';
+import { busy, desktopReady, markKeyHandled } from './desktop';
 
 function useViewport() {
   const [v, setV] = useState({ w: window.innerWidth, h: window.innerHeight });
@@ -39,6 +40,7 @@ import { player } from './engine/player';
 import { projectDuration } from './engine/timeline';
 import { boot, filesFromDrop, importFiles, needsPermission, reconnectMedia } from './persist/session';
 import { useMedia } from './media/registry';
+import { isDesktopApp } from './platform';
 
 function isTyping(e: KeyboardEvent) {
   const t = e.target as HTMLElement | null;
@@ -61,6 +63,7 @@ function useShortcuts() {
       const s = useEditor.getState();
       const fps = s.project.fps;
       e.preventDefault();
+      markKeyHandled(action);
       switch (action) {
         case 'play': player.toggle(); break;
         case 'split': splitAt(s.time, s.selection); break;
@@ -123,6 +126,7 @@ export function App() {
   useEffect(() => {
     boot().then(() => {
       setReady(true);
+      desktopReady();
       try {
         if (!localStorage.getItem('atelier.tour.done')) useEditor.setState({ tourStep: 0 });
       } catch {
@@ -130,7 +134,7 @@ export function App() {
       }
     });
     const warn = (e: BeforeUnloadEvent) => {
-      if (useEditor.getState().exportOpen) e.preventDefault();
+      if (useEditor.getState().exportOpen || busy.export) e.preventDefault();
     };
     window.addEventListener('beforeunload', warn);
     return () => window.removeEventListener('beforeunload', warn);
@@ -225,7 +229,7 @@ export function App() {
       {L.showTimeline && <Timeline />}
       {ready && needsPermission() && (
         <div className="banner">
-          Pour retrouver tes médias, ton navigateur demande ton autorisation.
+          Pour retrouver tes médias, {isDesktopApp ? 'Atelier a besoin de ton autorisation' : 'ton navigateur demande ton autorisation'}.
           <button className="btn primary" onClick={reconnectMedia}>Autoriser l'accès</button>
         </div>
       )}

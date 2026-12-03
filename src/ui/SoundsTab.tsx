@@ -7,6 +7,7 @@ import { decodeBlob, playBuffer, stopPreview, fmtDur } from '../media/audioUtil'
 import { encodeWav } from '../export/exporter';
 import { addMySound, addSoundBlob, deleteMySound, getMySound, refreshMySounds, renameMySound, useMySounds, type MySoundInfo } from '../persist/sounds';
 import { toast, update, useEditor } from '../state/store';
+import { storedHere } from '../platform';
 
 const FAV_KEY = 'atelier.sfxFavs';
 function readFavs(): string[] {
@@ -367,7 +368,7 @@ function FreesoundPanel({ initialQuery }: { initialQuery: string }) {
         <ol>
           <li>Crée un compte gratuit sur <a href="https://freesound.org" target="_blank" rel="noreferrer">freesound.org</a>.</li>
           <li>Va sur <a href="https://freesound.org/apiv2/apply" target="_blank" rel="noreferrer">freesound.org/apiv2/apply</a> et demande une clé (« API key »).</li>
-          <li>Colle la clé ici : elle reste dans ton navigateur.</li>
+          <li>Colle la clé ici : elle reste {storedHere}.</li>
         </ol>
         <div className="row-inline">
           <input className="input" placeholder="Clé Freesound" value={draft} onChange={(e) => setDraft(e.target.value)} />

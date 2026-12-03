@@ -24,6 +24,7 @@ import { TAG_FR, loadTransitions, prettyName, type GLTransition } from '../engin
 import { loadFontCatalog, loadPreview } from '../media/fonts';
 import { previews } from './previewRenderer';
 import { defaultAnim } from '../state/defaults';
+import { micHelp } from '../platform';
 
 const TABS: { id: LeftTab; label: string; icon: React.ReactNode }[] = [
   { id: 'media', label: 'Médias', icon: <Film size={18} /> },
@@ -308,7 +309,7 @@ function VoiceRecorder() {
       setSecs(0);
       timer.current = window.setInterval(() => setSecs((s) => s + 1), 1000);
     } catch {
-      alert("Impossible d'accéder au micro. Vérifie l'autorisation dans ton navigateur.");
+      alert(micHelp());
     }
   };
   const stop = () => {

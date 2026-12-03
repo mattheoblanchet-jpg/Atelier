@@ -11,6 +11,7 @@ import { SFX, SFX_BY_ID, renderSfx } from '../media/sfx';
 import { encodeWav } from '../export/exporter';
 import { addSoundBlob, getMySound, saveMySound, useMySounds, refreshMySounds, type MySoundKind } from '../persist/sounds';
 import { loadFile } from '../persist/db';
+import { micHelp } from '../platform';
 
 export function SoundStudio() {
   const studio = useEditor((s) => s.studio)!;
@@ -335,7 +336,7 @@ function EditPanel({ source }: { source?: StudioSource }) {
       setRec({ r, t0 });
       setSecs(0);
     } catch {
-      toast("Impossible d'accéder au micro. Vérifie l'autorisation dans ton navigateur.", 'error');
+      toast(micHelp(), 'error');
     }
   };
   const stopRec = () => {

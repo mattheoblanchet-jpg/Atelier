@@ -206,7 +206,7 @@ export async function pickFiles(accept?: 'media' | 'audio' | 'lut' | 'font'): Pr
           ];
   if (w.showOpenFilePicker) {
     try {
-      const handles = await w.showOpenFilePicker({ multiple: true, types, excludeAcceptAllOption: false });
+      const handles = await w.showOpenFilePicker({ multiple: true, types, excludeAcceptAllOption: false, id: `atelier-${accept ?? 'media'}` });
       return Promise.all(handles.map(async (handle) => ({ file: await handle.getFile(), handle })));
     } catch (e) {
       if ((e as Error).name === 'AbortError') return [];

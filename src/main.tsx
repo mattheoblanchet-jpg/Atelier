@@ -23,8 +23,10 @@ import * as face from './ai/face';
 import * as fillTemplates from './state/fillTemplates';
 import * as vr360 from './engine/vr360';
 import { installPenTracking } from './ui/pen';
+import { installDesktop, isDesktop } from './desktop';
 
 installPenTracking();
+installDesktop();
 
 createRoot(document.getElementById('root')!).render(<App />);
 
@@ -32,6 +34,26 @@ createRoot(document.getElementById('root')!).render(<App />);
 import('@mediabunny/aac-encoder')
   .then((m) => m.registerAacEncoder())
   .catch(() => undefined);
+
+// Mode hors ligne (site web et iPad) : l'appli de bureau a déjà tout sur le disque.
+if (import.meta.env.PROD && !isDesktop && 'serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
+  navigator.serviceWorker
+    .register(`./sw.js?v=${__BUILD_ID__}`)
+    .then(() => navigator.serviceWorker.ready)
+    .then((reg) => {
+      // Ce qui a été chargé avant que le mode hors ligne soit actif (puis encore une fois, une fois tout chargé).
+      const precache = () => {
+        const urls = performance
+          .getEntriesByType('resource')
+          .map((r) => r.name)
+          .filter((u) => (u.startsWith(location.origin) && !u.includes('/sw.js')) || u.startsWith('https://fonts.'));
+        reg.active?.postMessage({ type: 'precache', urls });
+      };
+      precache();
+      setTimeout(precache, 10000);
+    })
+    .catch(() => undefined);
+}
 
 // Demande au navigateur de ne pas effacer les projets (important sur iPad / Safari).
 navigator.storage?.persist?.().catch(() => undefined);

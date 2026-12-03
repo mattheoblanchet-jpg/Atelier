@@ -2,10 +2,9 @@
 
 import { useEffect, useState } from 'react';
 import { ChevronDown, CircleHelp, PanelLeft, PanelRight, Download, FolderInput, FolderOpen, Keyboard, Link2, Plus, Redo2, Save, Sparkles, Trash2, Undo2 } from 'lucide-react';
-import { exportProjectFile, importProjectFile, relinkByName } from '../persist/projectFile';
+import { openFileDialog, relinkDialog, saveFileDialog } from './projectFiles';
 import { LayoutMenu } from './LayoutMenu';
 import { useLayout } from '../state/layout';
-import { runJob, toast } from '../state/store';
 import { redo, undo, update, useEditor, endMerge } from '../state/store';
 import { listProjects, type ProjectSummary } from '../persist/db';
 import { newProject, openProject, removeProject, saveNow } from '../persist/session';
@@ -32,7 +31,7 @@ export function TopBar() {
   return (
     <header className="topbar">
       <div className="brand">
-        <span className="logo">▶</span>
+        <img className="logo" src="./favicon.svg" alt="" draggable={false} />
         <span className="lbl">Atelier</span>
       </div>
       <div className="project-menu">
@@ -125,37 +124,4 @@ export function TopBar() {
       </button>
     </header>
   );
-}
-
-async function saveFileDialog(withMedia: boolean) {
-  const p = useEditor.getState().project;
-  const blob = await runJob(withMedia ? 'Préparation du fichier projet' : 'Fichier projet', (pr) => exportProjectFile(withMedia, pr));
-  if (!blob) return;
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(blob);
-  a.download = `${(p.name || 'projet').replace(/[\\/:*?"<>|]+/g, '-')}.atelier`;
-  a.click();
-  toast('Fichier projet enregistré dans tes téléchargements.');
-}
-
-function openFileDialog() {
-  const input = document.createElement('input');
-  input.type = 'file';
-  input.accept = '.atelier,.zip';
-  input.onchange = () => {
-    const f = input.files?.[0];
-    if (f) runJob('Ouverture du projet', () => importProjectFile(f));
-  };
-  input.click();
-}
-
-function relinkDialog() {
-  const input = document.createElement('input');
-  input.type = 'file';
-  input.multiple = true;
-  input.onchange = async () => {
-    const n = await relinkByName(Array.from(input.files ?? []));
-    toast(n ? `${n} média(s) retrouvé(s).` : 'Aucun fichier ne correspond aux médias manquants (même nom attendu).', n ? 'info' : 'error');
-  };
-  input.click();
 }
