@@ -4,7 +4,7 @@
 import type { Project } from '../types';
 
 const DB_NAME = 'atelier';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 
 interface FileRecord {
   file?: File;
@@ -33,7 +33,7 @@ function db(): Promise<IDBDatabase> {
       const req = indexedDB.open(DB_NAME, DB_VERSION);
       req.onupgradeneeded = () => {
         const d = req.result;
-        for (const s of ['projects', 'files', 'meta', 'kv', 'summaries']) {
+        for (const s of ['projects', 'files', 'meta', 'kv', 'summaries', 'sounds']) {
           if (!d.objectStoreNames.contains(s)) d.createObjectStore(s);
         }
       };
@@ -136,3 +136,9 @@ export async function loadFileKey(key: string): Promise<File | null> {
   const rec = await get<FileRecord>('files', key);
   return rec?.file ?? null;
 }
+
+/** Bibliothèque personnelle de sons (commune à tous les projets). */
+export const getAllIn = <T>(store: string) => tx<T[]>(store, 'readonly', (s) => s.getAll() as IDBRequest<T[]>);
+export const getIn = <T>(store: string, key: string) => get<T>(store, key);
+export const putIn = (store: string, key: string, value: unknown) => put(store, key, value);
+export const delIn = (store: string, key: string) => del(store, key);

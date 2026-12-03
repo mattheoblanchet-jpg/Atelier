@@ -4,7 +4,7 @@ Un logiciel de montage vidéo personnel qui tourne dans le navigateur (Chrome, E
 sur Mac comme sur PC. **Tes vidéos ne quittent jamais ton ordinateur** : tout se passe en local,
 rien n'est envoyé sur internet.
 
-## Ce qu'il sait faire (version 0.3)
+## Ce qu'il sait faire (version 0.5)
 
 **Montage**
 - Timeline multipiste : glisser-déposer, rogner, couper (`S`), aimantation, repères (chapitres YouTube)
@@ -32,8 +32,24 @@ rien n'est envoyé sur internet.
 - Traitement de la voix : **voix claire**, **réduction de bruit**, égaliseur, compression, **voix grave / aiguë**, écho, réverbération
 - **Baisse automatique de la musique quand tu parles**, **volume harmonisé** (norme YouTube)
 - Vitesse modifiée **sans voix de Mickey** à l'export
-- **25 bruitages** générés (whoosh, impact, pop, ding, riser…) et **générateur de musique** libre de droits (7 styles)
+- **464 bruitages** fabriqués par Atelier, en 19 catégories (transitions, impacts, cartoon, mèmes, interface, 8-bit, humains,
+  animaux, nature, ville, maison, horreur, science-fiction, magie, sport, jingles, percussions, alarmes, ambiances),
+  recherche par mots, favoris, **variantes** à l'infini (bouton dé), glisser-déposer sur la timeline
+- **Bruitages en ligne** : recherche dans Freesound (des centaines de milliers de sons, avec ta clé gratuite), crédits notés automatiquement
+- **Studio son** pour créer tes propres sons : synthétiseur de bruitages (14 points de départ, hasard, 28 réglages),
+  **enregistrement au micro** et retouche (couper, hauteur, vitesse, envers, 15 effets de voix : robot, monstre, radio, grotte…),
+  **boîte à rythmes** (9 instruments, ligne de basse, 4 kits, 9 styles). Tout se range dans **Mes sons**, partagé entre tes projets
+- **Générateur de musique** libre de droits (7 styles)
 - Vumètre, voix off au micro
+
+**Dessin à l'Apple Pencil**
+- Dessine ou écris à la main directement sur la vidéo (bouton **Dessin** sous l'aperçu, ou touche `D`)
+- 9 pinceaux : stylo, feutre, surligneur, néon, crayon, pinceau, aérographe, calligraphie, gomme
+- **Pression** et **inclinaison** de l'Apple Pencil (Pro, 2e et 1re génération) ; pour le Pencil USB-C, un autre stylet,
+  le doigt ou la souris, la pression est simulée d'après la vitesse du trait
+- **Paume ignorée** dès que le Pencil est utilisé, aperçu du pinceau quand le Pencil **survole** l'écran (Pencil Pro / 2 sur iPad compatible)
+- **Tracé animé** : le dessin s'écrit tout seul pendant la vidéo ; il se déplace, s'agrandit et s'anime comme un texte
+- Sur la timeline, le Pencil agit comme une souris précise (pas de défilement involontaire), et survoler la règle fait défiler l'aperçu
 
 **Bibliothèques** : 445 transitions, 78 effets, 1 900+ polices, 40 styles de texte, animations lettre par lettre, ~200 stickers
 
@@ -85,8 +101,19 @@ Chaque appareil garde sa disposition (une pour le PC, une pour l'iPad).
 | `←` / `→` (`Maj` = 1 s) | Image par image |
 | `M` / `N` | Repère / aimantation |
 | `F` | Arrêt sur image |
+| `D` | Dessiner (Apple Pencil) · `Échap` pour terminer |
 | `+` / `-` | Zoom de la timeline |
 | `Ctrl/Cmd+E` | Exporter |
+
+## Bruitages en ligne (Freesound) : configuration
+
+Les 464 bruitages d'Atelier marchent sans rien configurer. Pour chercher en plus dans Freesound :
+
+1. Crée un compte gratuit sur [freesound.org](https://freesound.org).
+2. Va sur [freesound.org/apiv2/apply](https://freesound.org/apiv2/apply) et crée une clé (« API key »).
+3. Dans Atelier : onglet **Bruitages** → **En ligne** → colle la clé. Elle reste dans ton navigateur.
+
+Les sons « CC0 » sont libres sans condition ; pour les autres (« CC BY »), Atelier note les crédits à mettre dans la description de ta vidéo.
 
 ## Musique
 
@@ -134,6 +161,9 @@ Astuce : ajoute `?debug` à l'adresse pour avoir les outils de diagnostic dans l
 | `src/engine/gltransitions.ts` | Catalogue des transitions GL (`public/data/transitions.json`) |
 | `src/ai/` | Assistant IA : appel à Claude, outils qui agissent sur le montage, mémoire |
 | `src/media/` | Import, vignettes, formes d'onde, polices |
+| `src/media/sfx/` | Les 464 bruitages : boîte à outils de synthèse (`kit.ts`) et recettes (`library.ts`) |
+| `src/media/synth.ts`, `beatbox.ts`, `soundEdit.ts` | Studio son : synthétiseur, boîte à rythmes, retouche et effets de voix |
+| `src/engine/drawing.ts` | Les pinceaux de l'outil Dessin (pression, inclinaison, tracé animé) |
 | `src/persist/` | Sauvegarde locale (IndexedDB) |
 | `src/ui/` | Interface (React) |
 

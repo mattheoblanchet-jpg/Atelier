@@ -8,6 +8,7 @@ import type {
   ClipType,
   Project,
   SpeedPoint,
+  Stroke,
   TextStyle,
   Track,
   TrackKind,
@@ -203,6 +204,64 @@ export function addTextClip(style?: Partial<TextStyle>, extra?: Partial<Clip>) {
     id = clip.id;
   });
   select([id]);
+}
+
+export const DEFAULT_DRAWING_DURATION = 5;
+
+/** Ouvre l'outil Dessin : modifie le dessin sélectionné s'il est sous le curseur, sinon en commence un nouveau. */
+export function startDrawing(clipId?: string) {
+  const s = useEditor.getState();
+  const sel = clipId ?? s.selection.find((id) => s.project.clips.find((c) => c.id === id)?.type === 'drawing');
+  const c = sel ? s.project.clips.find((x) => x.id === sel) : undefined;
+  if (s.playing) useEditor.setState({ playing: false });
+  if (c && c.type === 'drawing') {
+    if (s.time < c.start || s.time >= clipEnd(c) - EPS) useEditor.setState({ time: c.start });
+    useEditor.setState({ drawing: { clipId: c.id }, selection: [c.id] });
+  } else useEditor.setState({ drawing: { clipId: null } });
+}
+
+export function stopDrawing() {
+  const id = useEditor.getState().drawing?.clipId;
+  useEditor.setState({ drawing: null });
+  if (id && useEditor.getState().project.clips.some((c) => c.id === id)) select([id]);
+}
+
+/** Ajoute un trait au dessin en cours (crée le clip au premier trait). */
+export function addStroke(stroke: Stroke) {
+  const s = useEditor.getState();
+  const t = s.time;
+  const cur = s.drawing?.clipId ? s.project.clips.find((c) => c.id === s.drawing!.clipId) : undefined;
+  const usable = cur && cur.type === 'drawing' && t >= cur.start - EPS && t < clipEnd(cur) - EPS;
+  let id = usable ? cur.id : '';
+  update((p) => {
+    let clip = id ? p.clips.find((c) => c.id === id) : undefined;
+    if (!clip) {
+      const dur = DEFAULT_DRAWING_DURATION;
+      const track = findTopFreeVideoTrack(p, t, t + dur);
+      clip = makeClip('drawing', track.id, t, dur);
+      p.clips.push(clip);
+      id = clip.id;
+    }
+    if (!clip.drawing) clip.drawing = { strokes: [], reveal: 'none', revealDuration: 2 };
+    clip.drawing.strokes.push(stroke);
+  });
+  if (!usable) useEditor.setState({ drawing: { clipId: id }, selection: [id] });
+  return id;
+}
+
+/** Retire le dernier trait du dessin. */
+export function undoStroke(clipId: string) {
+  update((p) => {
+    const c = p.clips.find((x) => x.id === clipId);
+    if (c?.drawing?.strokes.length) c.drawing.strokes.pop();
+  });
+}
+
+export function clearDrawing(clipId: string) {
+  update((p) => {
+    const c = p.clips.find((x) => x.id === clipId);
+    if (c?.drawing) c.drawing.strokes = [];
+  });
 }
 
 export function addAdjustmentClip() {

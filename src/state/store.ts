@@ -5,7 +5,11 @@ import { produce, type Draft } from 'immer';
 import type { Project } from '../types';
 import { makeProject } from './defaults';
 
-export type LeftTab = 'media' | 'audio' | 'text' | 'stickers' | 'effects' | 'filters' | 'transitions' | 'templates';
+export type LeftTab = 'media' | 'audio' | 'sfx' | 'text' | 'stickers' | 'effects' | 'filters' | 'transitions' | 'templates';
+
+export type StudioTab = 'synth' | 'edit' | 'beat';
+/** Son à ouvrir dans le studio (pour le retoucher). */
+export type StudioSource = { kind: 'sfx'; id: string; seed: number } | { kind: 'mine'; id: string } | { kind: 'asset'; assetId: string };
 
 interface EditorState {
   project: Project;
@@ -32,6 +36,10 @@ interface EditorState {
   job: { label: string; p: number } | null;
   /** Regroupement en cours : toutes les modifications forment une seule étape d'historique. */
   batch: { pushed: boolean } | null;
+  /** Studio de création de sons (null = fermé). */
+  studio: { tab: StudioTab; source?: StudioSource } | null;
+  /** Mode dessin dans l'aperçu (stylet / doigt / souris) : clip de dessin en cours d'édition. */
+  drawing: { clipId: string | null } | null;
 }
 
 export const useEditor = create<EditorState>(() => ({
@@ -54,6 +62,8 @@ export const useEditor = create<EditorState>(() => ({
   tourStep: null,
   job: null,
   batch: null,
+  studio: null,
+  drawing: null,
 }));
 
 const HISTORY_MAX = 200;

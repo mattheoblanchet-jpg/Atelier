@@ -9,8 +9,10 @@ import type { AnimProp, AnimType, Clip, ColorParams, Mask, MaskType, Project, Te
 import { update, useEditor } from '../state/store';
 import {
   addEffect, applyFilter, duckMusic, matchColor, normalizeClips, setReverse, setSpeedCurve, SPEED_CURVES, clearKeyframes, detachAudio, findSilences, freezeFrame, markBeats, moveEffect, removeEffect, removeSilences,
-  setAnimProp, setDuration, setSpeed, setTransition, toggleKeyframe, updateClips,
+  setAnimProp, setDuration, setSpeed, setTransition, toggleKeyframe, updateClips, startDrawing, clearDrawing,
 } from '../state/actions';
+import { BRUSHES } from '../engine/drawing';
+import { BRUSH_ICONS } from './DrawingOverlay';
 import { EFFECTS, EFFECTS_BY_ID, EFFECT_CATEGORIES } from '../engine/effects';
 import { getTransitionSync, loadTransitions, prettyName } from '../engine/gltransitions';
 import { FontPicker } from './FontPicker';
@@ -20,7 +22,7 @@ import { ANIM_GROUPS, FILTERS, LOOPS, TRANSITIONS } from './presets';
 import { RATIOS } from '../state/defaults';
 import { importFiles, pickFiles } from '../persist/session';
 
-type Tab = 'video' | 'text' | 'color' | 'effects' | 'anim' | 'audio';
+type Tab = 'video' | 'text' | 'drawing' | 'color' | 'effects' | 'anim' | 'audio';
 
 const pct = (v: number) => `${Math.round(v * 100)} %`;
 
@@ -38,7 +40,8 @@ function ClipInspector({ clips, project }: { clips: Clip[]; project: Project }) 
   const asset = project.assets.find((a) => a.id === c.assetId);
   const tabs: { id: Tab; label: string }[] = [];
   if (c.type === 'text') tabs.push({ id: 'text', label: 'Texte' });
-  if (c.type !== 'audio' && c.type !== 'adjust') tabs.push({ id: 'video', label: c.type === 'text' ? 'Position' : 'Image' });
+  if (c.type === 'drawing') tabs.push({ id: 'drawing', label: 'Dessin' });
+  if (c.type !== 'audio' && c.type !== 'adjust') tabs.push({ id: 'video', label: c.type === 'text' || c.type === 'drawing' ? 'Position' : 'Image' });
   if (c.type !== 'audio') tabs.push({ id: 'color', label: 'Couleur' }, { id: 'effects', label: 'Effets' });
   if (c.type !== 'audio') tabs.push({ id: 'anim', label: 'Animation' });
   else tabs.push({ id: 'anim', label: 'Transition' });
@@ -66,6 +69,7 @@ function ClipInspector({ clips, project }: { clips: Clip[]; project: Project }) 
       </div>
       <div className="insp-body">
         {active === 'text' && c.text && <TextPanel clip={c} ids={ids} />}
+        {active === 'drawing' && <DrawingPanel clip={c} ids={ids} />}
         {active === 'video' && <TransformPanel clip={c} ids={ids} project={project} />}
         {active === 'color' && <ColorPanel clip={c} ids={ids} project={project} />}
         {active === 'effects' && <EffectsPanel clip={c} ids={ids} />}
@@ -324,6 +328,50 @@ function EffectsPanel({ clip: c, ids }: { clip: Clip; ids: string[] }) {
           <Slider label="Suppression du débordement" value={c.chroma.spill} min={0} max={1} defaultValue={0.3} onChange={(v, k) => setChroma({ spill: v }, k)} />
         </Section>
       )}
+    </>
+  );
+}
+
+function DrawingPanel({ clip: c, ids }: { clip: Clip; ids: string[] }) {
+  const d = c.drawing;
+  const used = useMemo(() => [...new Set((d?.strokes ?? []).map((s) => s.brush))], [d?.strokes]);
+  if (!d) return null;
+  const upd = (fn: (x: Clip) => void, key?: string) => updateClips(ids, fn, key);
+  return (
+    <>
+      <Section title="Dessin">
+        <button className="btn primary full" onClick={() => startDrawing(c.id)}>✏️ Modifier le dessin</button>
+        <p className="hint">
+          {d.strokes.length} trait{d.strokes.length > 1 ? 's' : ''}
+          {used.length > 0 && ' · '}
+          {used.map((b) => {
+            const Icon = BRUSH_ICONS[b];
+            return (
+              <span key={b} className="brush-used" title={BRUSHES.find((x) => x.id === b)?.name}>
+                <Icon size={12} />
+              </span>
+            );
+          })}
+        </p>
+        <p className="hint">Déplace, agrandis ou tourne le dessin dans l'onglet Position (ou directement dans l'aperçu). Les animations d'entrée et de sortie marchent aussi.</p>
+      </Section>
+      <Section title="Apparition">
+        <Segmented
+          value={d.reveal}
+          options={[
+            { value: 'none', label: "D'un coup" },
+            { value: 'draw', label: 'Tracé animé', title: 'Le dessin se trace sous tes yeux, trait après trait' },
+          ]}
+          onChange={(v) => upd((x) => void (x.drawing && (x.drawing.reveal = v)))}
+        />
+        {d.reveal === 'draw' && (
+          <Slider label="Durée du tracé" value={d.revealDuration} min={0.2} max={Math.max(1, Math.min(30, c.duration))} step={0.1} format={(v) => `${v.toFixed(1)} s`}
+            onChange={(v, k) => upd((x) => void (x.drawing && (x.drawing.revealDuration = v)), k)} />
+        )}
+      </Section>
+      <Section title="Effacer" defaultOpen={false}>
+        <button className="btn danger full" disabled={!d.strokes.length} onClick={() => clearDrawing(c.id)}><Trash2 size={14} /> Effacer tous les traits</button>
+      </Section>
     </>
   );
 }

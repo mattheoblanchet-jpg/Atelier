@@ -29,6 +29,7 @@ export const SHORTCUTS: ShortcutDef[] = [
   { id: 'marker', label: 'Ajouter un repère', defaults: ['M'] },
   { id: 'snapping', label: 'Aimantation', defaults: ['N'] },
   { id: 'freeze', label: 'Arrêt sur image', defaults: ['F'] },
+  { id: 'draw', label: 'Dessiner (Apple Pencil)', defaults: ['D'] },
   { id: 'zoomIn', label: 'Zoom avant (timeline)', defaults: ['+', '='] },
   { id: 'zoomOut', label: 'Zoom arrière (timeline)', defaults: ['-'] },
   { id: 'group', label: 'Grouper', defaults: ['Mod+G'] },

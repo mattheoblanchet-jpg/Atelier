@@ -78,6 +78,7 @@ export function makeClip(type: ClipType, trackId: string, start: number, duratio
     audio: 'Audio',
     text: 'Texte',
     adjust: "Calque d'ajustement",
+    drawing: 'Dessin',
   };
   return {
     id: uid('c_'),
@@ -117,6 +118,7 @@ export function makeClip(type: ClipType, trackId: string, start: number, duratio
     groupId: null,
     segment: { enabled: false, threshold: 0.5, feather: 0.15 },
     motion: null,
+    drawing: type === 'drawing' ? { strokes: [], reveal: 'none', revealDuration: 2 } : null,
   };
 }
 

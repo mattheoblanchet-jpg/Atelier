@@ -27,7 +27,29 @@ export interface Track {
   locked: boolean;
 }
 
-export type ClipType = 'video' | 'image' | 'audio' | 'text' | 'adjust';
+export type ClipType = 'video' | 'image' | 'audio' | 'text' | 'adjust' | 'drawing';
+
+/** Pinceaux de l'outil Dessin (Apple Pencil, stylet, doigt ou souris). */
+export type BrushId = 'pen' | 'marker' | 'highlighter' | 'neon' | 'pencil' | 'brush' | 'airbrush' | 'calligraphy' | 'eraser';
+
+/** Un trait : points à plat [x, y, pression, inclinaison, …] (x, y en fraction de l'image). */
+export interface Stroke {
+  brush: BrushId;
+  color: string;
+  /** Épaisseur en pixels pour une image de 1080 px de haut. */
+  size: number;
+  opacity: number;
+  /** Graine du grain (crayon, pinceau) pour un rendu identique à l'export. */
+  seed: number;
+  pts: number[];
+}
+
+export interface Drawing {
+  strokes: Stroke[];
+  /** 'draw' : le dessin se trace progressivement (écriture animée). */
+  reveal: 'none' | 'draw';
+  revealDuration: number;
+}
 
 export type AnimProp = 'x' | 'y' | 'scale' | 'rotation' | 'opacity' | 'volume';
 export const ANIM_PROPS: AnimProp[] = ['x', 'y', 'scale', 'rotation', 'opacity', 'volume'];
@@ -323,6 +345,8 @@ export interface Clip {
   role?: 'caption';
   /** Correction de mouvement (stabilisation) : décalages par image. */
   motion: { fps: number; dx: number[]; dy: number[]; zoom: number } | null;
+  /** Dessin à main levée (clips de type 'drawing'). */
+  drawing?: Drawing | null;
 }
 
 export interface Marker {
@@ -345,6 +369,8 @@ export interface Project {
   markers: Marker[];
   /** Mode magnétique : la piste principale se referme automatiquement. */
   magnetic?: boolean;
+  /** Crédits à citer (sons sous licence Creative Commons…). */
+  credits?: string[];
   createdAt: number;
   updatedAt: number;
 }

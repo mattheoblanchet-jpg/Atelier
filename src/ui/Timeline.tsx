@@ -15,7 +15,11 @@ import { clipEnd, fmtTime, projectDuration } from '../engine/timeline';
 import { PEAKS_PER_SEC, useMedia } from '../media/registry';
 import { player } from '../engine/player';
 import { filesFromDrop, importFiles } from '../persist/session';
+import { SFX_BY_ID } from '../media/sfx';
+import { addSfxToTimeline } from './SoundsTab';
+import { addMySound } from '../persist/sounds';
 import { TRACK_SCALE, useLayout } from '../state/layout';
+import { isPalm, touchIsStylus } from './pen';
 
 const HEADER_W = 132;
 const RULER_H = 28;
@@ -85,7 +89,7 @@ const ClipView = memo(function ClipView(props: {
   const showWave = prefs.waveforms && !!peaks && (c.type === 'audio' || (c.type === 'video' && asset?.hasAudio && !c.muted));
   const waveH = c.type === 'audio' ? height - 22 : 18;
   const label =
-    c.type === 'text' ? c.text?.content.split('\n')[0] || 'Texte' : c.name;
+    c.type === 'text' ? c.text?.content.split('\n')[0] || 'Texte' : c.type === 'drawing' ? `✏️ ${c.name} (${c.drawing?.strokes.length ?? 0} traits)` : c.name;
   return (
     <div
       className={`clip clip-${c.type} ${selected ? 'selected' : ''} ${ghost ? 'ghost' : ''} ${props.missing ? 'missing' : ''}`}
@@ -126,6 +130,57 @@ const ClipView = memo(function ClipView(props: {
 });
 
 // ---------- Tête de lecture ----------
+
+/** Ligne de survol (souris ou Apple Pencil qui survole l'écran). Au Pencil, survoler la règle fait défiler l'aperçu. */
+function HoverLine({ zoom, scroller }: { zoom: number; scroller: React.RefObject<HTMLDivElement | null> }) {
+  const [h, setH] = useState<{ t: number; pen: boolean } | null>(null);
+  useEffect(() => {
+    const el = scroller.current;
+    if (!el) return;
+    let raf = 0;
+    let last: PointerEvent | null = null;
+    const apply = () => {
+      raf = 0;
+      const e = last;
+      if (!e) return;
+      const r = el.getBoundingClientRect();
+      if (e.clientX - r.left < HEADER_W) return setH(null);
+      const t = Math.max(0, (e.clientX - r.left + el.scrollLeft - HEADER_W) / zoom);
+      const pen = e.pointerType === 'pen';
+      setH({ t, pen });
+      if (pen && (e.target as Element | null)?.closest?.('.ruler-lane') && !useEditor.getState().playing) player.seek(t);
+    };
+    const move = (e: PointerEvent) => {
+      if (e.pointerType === 'touch') return;
+      if (e.buttons !== 0) {
+        last = null;
+        setH(null);
+        return;
+      }
+      last = e;
+      if (!raf) raf = requestAnimationFrame(apply);
+    };
+    const leave = () => {
+      last = null;
+      setH(null);
+    };
+    el.addEventListener('pointermove', move);
+    el.addEventListener('pointerleave', leave);
+    el.addEventListener('pointerdown', leave);
+    return () => {
+      cancelAnimationFrame(raf);
+      el.removeEventListener('pointermove', move);
+      el.removeEventListener('pointerleave', leave);
+      el.removeEventListener('pointerdown', leave);
+    };
+  }, [zoom, scroller]);
+  if (!h) return null;
+  return (
+    <div className={`tl-hover ${h.pen ? 'pen' : ''}`} style={{ transform: `translateX(${HEADER_W + h.t * zoom}px)` }}>
+      <span>{fmtTime(h.t)}</span>
+    </div>
+  );
+}
 
 function Playhead({ zoom, scroller }: { zoom: number; scroller: React.RefObject<HTMLDivElement | null> }) {
   const time = useEditor((s) => s.time);
@@ -253,6 +308,7 @@ export function Timeline() {
   };
 
   const onClipDown = (e: React.PointerEvent, clip: Clip, part: 'body' | 'start' | 'end') => {
+    if (isPalm(e)) return;
     if (e.button !== 0) return;
     e.stopPropagation();
     const track = project.tracks.find((t) => t.id === clip.trackId);
@@ -414,7 +470,7 @@ export function Timeline() {
   };
 
   const onLaneDown = (e: React.PointerEvent) => {
-    if (e.button !== 0) return;
+    if (e.button !== 0 || isPalm(e)) return;
     if (!e.shiftKey) select([]);
     if (e.pointerType === 'touch') {
       // Au doigt : toucher = placer le curseur, glisser = faire défiler.
@@ -465,7 +521,8 @@ export function Timeline() {
       }
     };
     const onTouchMove = (e: TouchEvent) => {
-      if (touchDragging.current) {
+      // Le Pencil agit comme une souris : il déplace les clips au lieu de faire défiler.
+      if (touchDragging.current || touchIsStylus(e)) {
         e.preventDefault();
         return;
       }
@@ -493,7 +550,7 @@ export function Timeline() {
   }, []);
 
   const onDragOver = (e: React.DragEvent, track: Track) => {
-    const isAsset = e.dataTransfer.types.includes('application/x-atelier-asset');
+    const isAsset = ['application/x-atelier-asset', 'application/x-atelier-sfx', 'application/x-atelier-mysound'].some((t) => e.dataTransfer.types.includes(t));
     const isFile = e.dataTransfer.types.includes('Files');
     if (!isAsset && !isFile) return;
     e.preventDefault();
@@ -510,6 +567,18 @@ export function Timeline() {
     const assetId = e.dataTransfer.getData('application/x-atelier-asset');
     if (assetId) {
       addAssetClip(assetId, { trackId: track.id, start: t, overwrite: true });
+      return;
+    }
+    // Bruitage de la bibliothèque ou son personnel : on le calcule / charge puis on le pose ici.
+    const sfx = e.dataTransfer.getData('application/x-atelier-sfx');
+    const mine = e.dataTransfer.getData('application/x-atelier-mysound');
+    if (sfx || mine) {
+      const audioTrack = track.kind === 'audio' ? track.id : undefined;
+      if (sfx) {
+        const [id, seed] = sfx.split(':');
+        const def = SFX_BY_ID.get(id);
+        if (def) await addSfxToTimeline(def, Number(seed) || 0, t, audioTrack);
+      } else await addMySound(mine, t, audioTrack);
       return;
     }
     const items = await filesFromDrop(e.dataTransfer);
@@ -645,6 +714,7 @@ export function Timeline() {
           {snapLine !== null && <div className="snap-line" style={{ left: HEADER_W + snapLine * zoom }} />}
           {drag?.mode === 'marquee' && (Math.abs(drag.x1 - drag.x0) > 3 || Math.abs(drag.y1 - drag.y0) > 3) && <Marquee d={drag} scroller={scroller} />}
           <Playhead zoom={zoom} scroller={scroller} />
+          <HoverLine zoom={zoom} scroller={scroller} />
         </div>
       </div>
     </div>

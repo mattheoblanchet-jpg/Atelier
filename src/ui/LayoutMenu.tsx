@@ -9,6 +9,7 @@ import { Row, Segmented, Toggle } from './controls';
 const TABS: { id: LeftTab; label: string }[] = [
   { id: 'media', label: 'Médias' },
   { id: 'audio', label: 'Audio' },
+  { id: 'sfx', label: 'Bruitages' },
   { id: 'text', label: 'Texte' },
   { id: 'stickers', label: 'Stickers' },
   { id: 'effects', label: 'Effets' },

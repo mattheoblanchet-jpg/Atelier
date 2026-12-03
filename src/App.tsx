@@ -7,9 +7,10 @@ import { Timeline } from './ui/Timeline';
 import { ExportDialog } from './ui/ExportDialog';
 import { AssistantPanel } from './ui/AssistantPanel';
 import { redo, undo, useEditor } from './state/store';
-import { addMarker, copyClips, deleteClips, duplicateClips, freezeFrame, groupClips, pasteClips, splitAt, ungroupClips } from './state/actions';
+import { addMarker, copyClips, deleteClips, duplicateClips, freezeFrame, groupClips, pasteClips, splitAt, startDrawing, stopDrawing, ungroupClips } from './state/actions';
 import { actionFor } from './state/shortcuts';
 import { ShortcutsDialog } from './ui/ShortcutsDialog';
+import { SoundStudio } from './ui/SoundStudio';
 import { Tour } from './ui/Tour';
 import { setLayout, useLayout } from './state/layout';
 
@@ -71,7 +72,11 @@ function useShortcuts() {
         case 'paste': pasteClips(); break;
         case 'duplicate': duplicateClips(s.selection); break;
         case 'selectAll': useEditor.setState({ selection: s.project.clips.map((c) => c.id) }); break;
-        case 'deselect': useEditor.setState({ selection: [], trackPick: null }); break;
+        case 'deselect':
+          if (s.drawing) stopDrawing();
+          else useEditor.setState({ selection: [], trackPick: null });
+          break;
+        case 'draw': if (s.drawing) stopDrawing(); else startDrawing(); break;
         case 'frameBack': player.seek(s.time - 1 / fps); break;
         case 'frameFwd': player.seek(s.time + 1 / fps); break;
         case 'secBack': player.seek(s.time - 1); break;
@@ -98,6 +103,7 @@ export function App() {
   const exportOpen = useEditor((s) => s.exportOpen);
   const assistantOpen = useEditor((s) => s.assistantOpen);
   const shortcutsOpen = useEditor((s) => s.shortcutsOpen);
+  const studioOpen = useEditor((s) => !!s.studio);
   const toast = useEditor((s) => s.toast);
   const job = useEditor((s) => s.job);
   const [ready, setReady] = useState(false);
@@ -230,6 +236,7 @@ export function App() {
       )}
       {exportOpen && <ExportDialog />}
       {shortcutsOpen && <ShortcutsDialog />}
+      {studioOpen && <SoundStudio />}
       <Tour />
       {toast && <div className={`toast ${toast.kind}`}>{toast.text}</div>}
       {job && (

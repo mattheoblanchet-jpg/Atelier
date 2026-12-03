@@ -5,6 +5,7 @@ import type { Clip, MaskType, Project } from '../types';
 import { Compositor, type DrawItem, type DrawOp, type EffectPass, type TexInfo } from './compositor';
 import { animateClip, buildFrame, getProp, type Layer } from './timeline';
 import { renderText } from './text';
+import { isDrawingEditing, renderDrawing } from './drawing';
 import { getBitmapSync, getLutSync } from '../media/registry';
 import { personMask } from '../ai/vision';
 import { EFFECTS_BY_ID, effectShader } from './effects';
@@ -84,6 +85,19 @@ export class FrameRenderer {
       const scale = Math.min(W, H) / 1080;
       const r = renderText(c.id, c.text, scale, layer.fx.reveal, layer.fx.text);
       const t = this.texFor('t:' + c.id);
+      if (t.key !== r.key) {
+        this.comp.upload(t.tex, r.canvas);
+        t.key = r.key;
+        t.w = r.w;
+        t.h = r.h;
+      }
+      return t;
+    }
+    if (c.type === 'drawing' && c.drawing) {
+      const d = c.drawing;
+      const prog = d.reveal === 'draw' && !isDrawingEditing(c.id) ? layer.localT / Math.max(0.05, d.revealDuration) : 1;
+      const r = renderDrawing(c.id, d, W, H, prog);
+      const t = this.texFor('d:' + c.id);
       if (t.key !== r.key) {
         this.comp.upload(t.tex, r.canvas);
         t.key = r.key;
@@ -172,7 +186,7 @@ export class FrameRenderer {
     if (c.type === 'text') {
       fullW = src.w * scale;
       fullH = src.h * scale;
-    } else if (c.fit === 'fill') {
+    } else if (c.fit === 'fill' || c.type === 'drawing') {
       fullW = W * scale;
       fullH = H * scale;
     } else {
@@ -182,7 +196,7 @@ export class FrameRenderer {
     }
     fullW *= fx.sx;
     fullH *= fx.sy;
-    const cr = c.type === 'text' ? { left: 0, right: 0, top: 0, bottom: 0 } : c.crop;
+    const cr = c.type === 'text' || c.type === 'drawing' ? { left: 0, right: 0, top: 0, bottom: 0 } : c.crop;
     const qw = fullW * Math.max(0.001, 1 - cr.left - cr.right);
     const qh = fullH * Math.max(0.001, 1 - cr.top - cr.bottom);
     const ox = ((cr.left - cr.right) / 2) * fullW;
@@ -202,7 +216,7 @@ export class FrameRenderer {
       uvRect: [cr.left, cr.top, 1 - cr.left - cr.right, 1 - cr.top - cr.bottom],
       flipH: c.transform.flipH,
       flipV: c.transform.flipV,
-      bgBlur: c.bgBlur && c.type !== 'text',
+      bgBlur: c.bgBlur && c.type !== 'text' && c.type !== 'drawing',
       seg: this.maskFor(c),
       mask:
         m && m.type !== 'none'

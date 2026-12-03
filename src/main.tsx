@@ -18,6 +18,10 @@ import * as proxy from './media/proxy';
 import * as transcribe from './ai/transcribe';
 import * as sfx from './media/sfx';
 import * as music from './media/music';
+import * as drawing from './engine/drawing';
+import { installPenTracking } from './ui/pen';
+
+installPenTracking();
 
 createRoot(document.getElementById('root')!).render(<App />);
 
@@ -31,5 +35,5 @@ navigator.storage?.persist?.().catch(() => undefined);
 
 // Outils de diagnostic accessibles depuis la console du navigateur avec ?debug dans l'adresse.
 if (import.meta.env.DEV || new URLSearchParams(location.search).has('debug')) {
-  (window as unknown as Record<string, unknown>).atelier = { store, actions, session, exporter, player, effects, gltransitions, compositor, aiTools, assistant, projectFile, motion, templates, proxy, transcribe, sfx, music };
+  (window as unknown as Record<string, unknown>).atelier = { store, actions, session, exporter, player, effects, gltransitions, compositor, aiTools, assistant, projectFile, motion, templates, proxy, transcribe, sfx, music, drawing };
 }

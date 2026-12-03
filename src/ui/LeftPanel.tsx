@@ -1,10 +1,10 @@
 // Panneau de gauche : médias, audio (dont voix off), textes, effets, transitions.
 
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { AudioLines, Captions, LayoutTemplate, Clapperboard, Film, Image as ImageIcon, Layers, Mic, Music, Palette, Plus, Search, Smile, Sparkles, Square, Trash2, Type, Upload, X } from 'lucide-react';
+import { AudioLines, AudioWaveform, Captions, LayoutTemplate, Clapperboard, Film, Image as ImageIcon, Layers, Mic, Music, Palette, PenLine, Plus, Search, Smile, Sparkles, Square, Trash2, Type, Upload, X } from 'lucide-react';
 import { SubtitlesDialog } from './SubtitlesDialog';
 import { TEMPLATES } from '../state/templates';
-import { SFX, renderSfx } from '../media/sfx';
+import { SoundsTab } from './SoundsTab';
 import { MUSIC_STYLES, generateMusic } from '../media/music';
 import { encodeWav } from '../export/exporter';
 import { Slider, Toggle } from './controls';
@@ -13,7 +13,7 @@ import { runJob } from '../state/store';
 import { useLayout } from '../state/layout';
 import type { Asset, TransitionType } from '../types';
 import { useEditor, type LeftTab } from '../state/store';
-import { addAdjustmentClip, addAssetClip, addEffect, addTextClip, applyFilter, setTransition } from '../state/actions';
+import { addAdjustmentClip, addAssetClip, addEffect, addTextClip, applyFilter, setTransition, startDrawing } from '../state/actions';
 import { urlFor, useMedia } from '../media/registry';
 import { importFiles, pickFiles, removeAsset } from '../persist/session';
 import { fmtTime } from '../engine/timeline';
@@ -27,6 +27,7 @@ import { defaultAnim } from '../state/defaults';
 const TABS: { id: LeftTab; label: string; icon: React.ReactNode }[] = [
   { id: 'media', label: 'Médias', icon: <Film size={18} /> },
   { id: 'audio', label: 'Audio', icon: <AudioLines size={18} /> },
+  { id: 'sfx', label: 'Bruitages', icon: <AudioWaveform size={18} /> },
   { id: 'text', label: 'Texte', icon: <Type size={18} /> },
   { id: 'stickers', label: 'Stickers', icon: <Smile size={18} /> },
   { id: 'effects', label: 'Effets', icon: <Sparkles size={18} /> },
@@ -51,6 +52,7 @@ export function LeftPanel() {
       <div className="left-body" key={tab}>
         {tab === 'media' && <MediaTab />}
         {tab === 'audio' && <AudioTab />}
+        {tab === 'sfx' && <SoundsTab />}
         {tab === 'text' && <TextTab />}
         {tab === 'stickers' && <StickersTab />}
         {tab === 'effects' && <EffectsTab />}
@@ -174,7 +176,14 @@ function AudioTab() {
       </button>
       <VoiceRecorder />
       <MusicGenerator />
-      <SfxLibrary />
+      <div className="sfx-teaser">
+        <h4 className="pane-title"><AudioWaveform size={14} /> Bruitages et sons à créer</h4>
+        <p className="hint">Plus de 450 bruitages (whoosh, rires, animaux, pluie…), un studio pour fabriquer tes sons, transformer ta voix et composer des rythmes.</p>
+        <div className="row-inline">
+          <button className="btn ghost" onClick={() => useEditor.setState({ leftTab: 'sfx' })}>Ouvrir les bruitages</button>
+          <button className="btn ghost" onClick={() => useEditor.setState({ studio: { tab: 'synth' } })}>Studio son</button>
+        </div>
+      </div>
       <h4 className="pane-title">Mes sons</h4>
       {assets.length === 0 ? (
         <div className="empty">
@@ -239,44 +248,6 @@ async function importBuffer(buf: AudioBuffer, name: string, at?: number) {
   const [asset] = await importFiles([{ file }]);
   if (asset) addAssetClip(asset.id, { start: at ?? useEditor.getState().time });
   return asset;
-}
-
-function SfxLibrary() {
-  const [busy, setBusy] = useState<string | null>(null);
-  const preview = async (id: string) => {
-    const def = SFX.find((x) => x.id === id)!;
-    const buf = await renderSfx(def);
-    const ctx = new AudioContext();
-    const src = ctx.createBufferSource();
-    src.buffer = buf;
-    src.connect(ctx.destination);
-    src.start();
-    src.onended = () => ctx.close();
-  };
-  const cats = [...new Set(SFX.map((x) => x.cat))];
-  return (
-    <div>
-      <h4 className="pane-title">Bruitages ({SFX.length})</h4>
-      {cats.map((cat) => (
-        <div key={cat} className="sfx-cat">
-          <span className="sfx-cat-name">{cat}</span>
-          <div className="sfx-grid">
-            {SFX.filter((x) => x.cat === cat).map((x) => (
-              <div key={x.id} className="sfx">
-                <button className="icon-btn tiny" title="Écouter" onClick={() => preview(x.id)}><span className="play-tri">▶</span></button>
-                <span>{x.name}</span>
-                <button className="icon-btn tiny" title="Ajouter au curseur" disabled={busy === x.id} onClick={async () => {
-                  setBusy(x.id);
-                  await importBuffer(await renderSfx(x), x.name);
-                  setBusy(null);
-                }}><Plus size={13} /></button>
-              </div>
-            ))}
-          </div>
-        </div>
-      ))}
-    </div>
-  );
 }
 
 function MusicGenerator() {
@@ -452,6 +423,9 @@ function TextTab() {
       </button>
       <button className="btn ai full" onClick={() => setSubs(true)}>
         <Captions size={16} /> Sous-titres automatiques
+      </button>
+      <button className="btn full" onClick={() => startDrawing()} title="Dessine ou écris à la main sur la vidéo (Apple Pencil, stylet, doigt ou souris) · raccourci D">
+        <PenLine size={16} /> Dessiner / écrire à la main
       </button>
       {subs && <SubtitlesDialog onClose={() => setSubs(false)} />}
       <SearchBox value={q} onChange={setQ} placeholder="Rechercher un style…" />

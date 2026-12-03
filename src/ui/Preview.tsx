@@ -1,12 +1,14 @@
 // Fenêtre d'aperçu : rendu WebGL en direct, transport, et déplacement direct des éléments.
 
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { ChevronFirst, ChevronLast, Maximize2, Pause, Play, StepBack, StepForward } from 'lucide-react';
+import { ChevronFirst, ChevronLast, Maximize2, Pause, PenLine, Play, StepBack, StepForward } from 'lucide-react';
 import { runJob, useEditor, endMerge } from '../state/store';
 import { screenToSource, trackPoint } from '../ai/motion';
 import { player } from '../engine/player';
 import { fmtTime, getProp, projectDuration } from '../engine/timeline';
-import { setAnimProp } from '../state/actions';
+import { setAnimProp, startDrawing } from '../state/actions';
+import { DrawingBar, DrawingOverlay } from './DrawingOverlay';
+import { isPalm } from './pen';
 import { Scopes } from './Scopes';
 import { setLayout, useLayout } from '../state/layout';
 
@@ -60,8 +62,10 @@ export function Preview() {
   const movable = project.clips.filter((c) => selection.includes(c.id) && c.type !== 'audio' && c.type !== 'adjust');
 
   const trackPick = useEditor((s) => s.trackPick);
+  const drawing = useEditor((s) => !!s.drawing);
 
   const onDown = (e: React.PointerEvent) => {
+    if (isPalm(e)) return;
     if (trackPick) {
       const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
       const s = useEditor.getState();
@@ -92,6 +96,7 @@ export function Preview() {
   };
 
   const onMove = (e: React.PointerEvent) => {
+    if (isPalm(e) && !pointers.current.has(e.pointerId)) return;
     if (pointers.current.has(e.pointerId)) pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
     const pz = pinch.current;
     if (pz && pointers.current.size === 2) {
@@ -145,7 +150,8 @@ export function Preview() {
 
   return (
     <div className="preview">
-      <div className={`preview-stage bg-${previewBg}`} ref={wrap}>
+      {drawing && <DrawingBar />}
+      <div className={`preview-stage bg-${previewBg} ${drawing ? 'drawing' : ''}`} ref={wrap}>
         <div className="canvas-frame" style={{ width: box.w, height: box.h }}>
           <canvas
             ref={canvas}
@@ -157,10 +163,11 @@ export function Preview() {
             onWheel={onWheel}
             onDoubleClick={() => canvas.current?.requestFullscreen?.()}
           />
+          {drawing && <DrawingOverlay width={box.w} height={box.h} />}
           {player.error && <div className="preview-error">{player.error}</div>}
           {scopes && <Scopes source={() => canvas.current} onClose={() => { setScopes(false); if (pinned) setLayout({ scopesPinned: false }); }} />}
           {trackPick && <div className="pick-hint">Clique sur l'objet à suivre · <button className="btn ghost" onClick={() => useEditor.setState({ trackPick: null })}>Annuler</button></div>}
-          {!project.clips.length && (
+          {!project.clips.length && !drawing && (
             <div className="preview-empty">
               <strong>Glisse tes vidéos ici</strong>
               <span>ou clique sur « Importer » à gauche</span>
@@ -192,6 +199,9 @@ export function Preview() {
         </div>
         <div className="transport-right">
           <VuMeter />
+          <button className={`chip draw-chip ${drawing ? 'active' : ''}`} title="Dessiner sur la vidéo (Apple Pencil, stylet, doigt ou souris)" onClick={() => (drawing ? useEditor.setState({ drawing: null }) : startDrawing())}>
+            <PenLine size={13} /> Dessin
+          </button>
           <button className={`chip ${scopes ? 'active' : ''}`} title="Mesures de l'image (forme d'onde, histogramme, vecteurscope)" onClick={() => setScopes(!scopes)}>
             Scopes
           </button>

@@ -74,9 +74,9 @@ export const TOOLS: Tool[] = [
   },
   {
     name: 'list_catalog',
-    description: "Liste les éléments disponibles d'une bibliothèque, avec leurs identifiants : filtres, effets vidéo, transitions (445 transitions GL + classiques), animations d'entrée/sortie, animations en boucle, styles de texte, polices. Utilise 'query' pour filtrer (recherche dans le nom et les catégories).",
+    description: "Liste les éléments disponibles d'une bibliothèque, avec leurs identifiants : filtres, effets vidéo, transitions (445 transitions GL + classiques), animations d'entrée/sortie, animations en boucle, styles de texte, polices, bruitages (464, cherche avec des mots-clés en français). Utilise 'query' pour filtrer (recherche dans le nom et les catégories).",
     input_schema: S('', {
-      kind: { type: 'string', enum: ['filters', 'effects', 'transitions', 'animations', 'loops', 'text_styles', 'fonts'] },
+      kind: { type: 'string', enum: ['filters', 'effects', 'transitions', 'animations', 'loops', 'text_styles', 'fonts', 'sound_effects'] },
       query: { type: 'string' },
     }, ['kind']),
   },
@@ -278,8 +278,8 @@ export const TOOLS: Tool[] = [
   },
   {
     name: 'add_sound_effect',
-    description: "Ajoute un bruitage généré à un instant : whoosh, swoosh, reverse-whoosh, riser, downlifter, impact, boom, punch, pop, click, ding, notification, success, fail, error, coin, laser, jump, magic, heartbeat, shutter, typewriter, scratch, glitch, wind.",
-    input_schema: S('', { sfx_id: { type: 'string' }, time: { type: 'number' } }, ['sfx_id', 'time']),
+    description: "Ajoute un bruitage (bibliothèque de 464 sons générés : transitions, impacts, cartoon, mèmes, interface, 8-bit, humains, animaux, nature, ville, maison, horreur, science-fiction, magie, sport, jingles, percussions, alarmes, ambiances) à un instant. Donne soit 'sfx_id' (trouvé avec list_catalog kind='sound_effects'), soit 'query' (mots-clés en français, ex. « porte qui grince », « rire », « whoosh ») : le meilleur résultat est utilisé. 'variant' (entier ≥ 1) donne une variante légèrement différente du même son.",
+    input_schema: S('', { sfx_id: { type: 'string' }, query: { type: 'string' }, time: { type: 'number' }, variant: { type: 'integer' }, volume: { type: 'number' } }, ['time']),
   },
   {
     name: 'generate_music',
@@ -424,6 +424,15 @@ async function listCatalog(kind: string, query?: string): Promise<ResultContent>
     case 'fonts': {
       await loadFontCatalog().catch(() => null);
       return ok(allFonts().filter((f) => match(f.family, f.category)).slice(0, 80).map((f) => `${f.family} (${f.category})`));
+    }
+    case 'sound_effects': {
+      const { SFX, SFX_CATEGORIES, searchSfx } = await import('../media/sfx');
+      const list = q ? searchSfx(q, 40) : SFX.slice(0, 0);
+      return ok({
+        categories: SFX_CATEGORIES.map((c) => `${c.id} (${SFX.filter((x) => x.cat === c.id).length})`),
+        results: list.map((x) => ({ id: x.id, name: x.name, category: x.cat, duration: x.duration })),
+        hint: q ? undefined : 'Passe une query (ex. « porte », « explosion », « chat ») pour obtenir des identifiants.',
+      });
     }
   }
   throw new InputError('Bibliothèque inconnue.');
@@ -755,14 +764,17 @@ export async function execTool(name: string, input: unknown): Promise<{ content:
         return { content: ok({ applied: t.id }), label: `Modèle « ${t.name} »` };
       }
       case 'add_sound_effect': {
-        const { SFX, renderSfx } = await import('../media/sfx');
-        const { encodeWav } = await import('../export/exporter');
-        const { importFiles } = await import('../persist/session');
-        const def = SFX.find((x) => x.id === o.sfx_id);
-        if (!def) throw new InputError('Bruitage inconnu.');
-        const [a] = await importFiles([{ file: new File([encodeWav(await renderSfx(def))], `${def.name}.wav`, { type: 'audio/wav' }) }]);
-        if (a) addAssetClip(a.id, { start: num(o, 'time')! });
-        return { content: ok({ added: def.id }), label: `Bruitage « ${def.name} »` };
+        const { SFX_BY_ID, searchSfx } = await import('../media/sfx');
+        const { addSfxToTimeline } = await import('../ui/SoundsTab');
+        const id = str(o, 'sfx_id', true);
+        const query = str(o, 'query', true);
+        const def = (id && SFX_BY_ID.get(id)) || (query ? searchSfx(query, 1)[0] : undefined) || (id ? searchSfx(id.replace(/[-_]/g, ' '), 1)[0] : undefined);
+        if (!def) throw new InputError('Aucun bruitage trouvé : essaie d’autres mots-clés ou list_catalog kind="sound_effects".');
+        await addSfxToTimeline(def, Math.max(0, Math.round(num(o, 'variant', true) ?? 0)), num(o, 'time')!);
+        const vol = num(o, 'volume', true);
+        const clipId = s().selection[0];
+        if (vol !== undefined && clipId) updateClips([clipId], (c) => void (c.volume = vol));
+        return { content: ok({ added: def.id, name: def.name, clip_id: clipId, duration: def.duration }), label: `Bruitage « ${def.name} »` };
       }
       case 'generate_music': {
         const { generateMusic, MUSIC_STYLES } = await import('../media/music');
