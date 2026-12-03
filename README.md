@@ -222,8 +222,8 @@ npm run dist:win     # fabrique l'installateur Windows (.exe) — à lancer sur 
 npm run dist:linux   # fabrique l'AppImage Linux
 ```
 
-Chaque mise à jour poussée sur la branche `main` est publiée automatiquement sur GitHub Pages
-(voir `.github/workflows/deploy.yml`), et les installateurs sont fabriqués quand la version change
+Chaque mise à jour poussée sur la branche `main` est publiée automatiquement sur GitHub Pages,
+dans la branche `gh-pages` (voir `.github/workflows/deploy.yml`), et les installateurs sont fabriqués quand la version change
 (`.github/workflows/release.yml`).
 
 Astuce : ajoute `?debug` à l'adresse pour avoir les outils de diagnostic dans la console (`window.atelier`).
