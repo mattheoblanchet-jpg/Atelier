@@ -19,6 +19,9 @@ import * as transcribe from './ai/transcribe';
 import * as sfx from './media/sfx';
 import * as music from './media/music';
 import * as drawing from './engine/drawing';
+import * as face from './ai/face';
+import * as fillTemplates from './state/fillTemplates';
+import * as vr360 from './engine/vr360';
 import { installPenTracking } from './ui/pen';
 
 installPenTracking();
@@ -35,5 +38,5 @@ navigator.storage?.persist?.().catch(() => undefined);
 
 // Outils de diagnostic accessibles depuis la console du navigateur avec ?debug dans l'adresse.
 if (import.meta.env.DEV || new URLSearchParams(location.search).has('debug')) {
-  (window as unknown as Record<string, unknown>).atelier = { store, actions, session, exporter, player, effects, gltransitions, compositor, aiTools, assistant, projectFile, motion, templates, proxy, transcribe, sfx, music, drawing };
+  (window as unknown as Record<string, unknown>).atelier = { store, actions, session, exporter, player, effects, gltransitions, compositor, aiTools, assistant, projectFile, motion, templates, proxy, transcribe, sfx, music, drawing, face, fillTemplates, vr360 };
 }

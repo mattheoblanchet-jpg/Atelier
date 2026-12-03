@@ -198,8 +198,8 @@ export async function pickFiles(accept?: 'media' | 'audio' | 'lut' | 'font'): Pr
             {
               description: 'Vidéos, photos, sons',
               accept: {
-                'video/*': ['.mp4', '.mov', '.m4v', '.webm', '.mkv'],
-                'image/*': ['.png', '.jpg', '.jpeg', '.webp', '.gif', '.avif'],
+                'video/*': ['.mp4', '.mov', '.m4v', '.webm', '.mkv', '.insv'],
+                'image/*': ['.png', '.jpg', '.jpeg', '.webp', '.gif', '.avif', '.insp'],
                 'audio/*': ['.mp3', '.wav', '.m4a', '.aac', '.ogg', '.opus', '.flac'],
               },
             },
@@ -216,7 +216,7 @@ export async function pickFiles(accept?: 'media' | 'audio' | 'lut' | 'font'): Pr
     const input = document.createElement('input');
     input.type = 'file';
     input.multiple = true;
-    input.accept = accept === 'lut' ? '.cube' : accept === 'font' ? '.ttf,.otf,.woff,.woff2' : accept === 'audio' ? 'audio/*' : 'video/*,image/*,audio/*';
+    input.accept = accept === 'lut' ? '.cube' : accept === 'font' ? '.ttf,.otf,.woff,.woff2' : accept === 'audio' ? 'audio/*' : 'video/*,image/*,audio/*,.insv,.insp';
     input.onchange = () => resolve(Array.from(input.files ?? []).map((file) => ({ file })));
     input.click();
   });

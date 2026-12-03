@@ -3,7 +3,11 @@
 
 import type { Clip, MaskType, Project } from '../types';
 import { Compositor, type DrawItem, type DrawOp, type EffectPass, type TexInfo } from './compositor';
-import { animateClip, buildFrame, getProp, type Layer } from './timeline';
+import { animateClip, buildFrame, getProp, sourceTime, type Layer } from './timeline';
+import { detectFaces } from '../ai/face';
+import { buildFaceFrame, faceActive, faceCanvases, FACE_SHADER, type Pt } from './face';
+import { liveView } from './vr360';
+import { renderPlaceholder } from './placeholder';
 import { renderText } from './text';
 import { isDrawingEditing, renderDrawing } from './drawing';
 import { getBitmapSync, getLutSync } from '../media/registry';
@@ -52,19 +56,50 @@ export class FrameRenderer {
     return t;
   }
 
-  private sourceFor(layer: Layer, videoFrame: (l: Layer) => VideoFrameSource | 'keep'): TexInfo | null {
+  /** Dernière image source de chaque clip avec filtre visage (analysée pour trouver les visages). */
+  private faceSrc = new Map<string, { source: TexImageSource; stamp: number; cacheable: boolean }>();
+
+  /** Vidéo ou photo 360° : la caméra virtuelle produit une image au format de la sortie. */
+  private reframe(c: Clip, t: TexInfo | null): TexInfo | null {
+    if (!t || !t.w || !c.vr?.enabled) return t;
+    const W = this.comp.canvas.width;
+    const H = this.comp.canvas.height;
+    const v = liveView(c.id) ?? c.vr;
+    return this.comp.project360('vr:' + c.id, t, W, H, { ...v, dual: c.vr.source === 'dfisheye', lensFov: c.vr.lensFov }) ?? t;
+  }
+
+  private sourceFor(layer: Layer, videoFrame: (l: Layer) => VideoFrameSource | 'keep', ac: Clip): TexInfo | null {
     const c = layer.clip;
     const W = this.comp.canvas.width;
     const H = this.comp.canvas.height;
+    if (c.placeholder) {
+      const r = renderPlaceholder(c.id, c.placeholder.label, c.duration, W, H);
+      const t = this.texFor('p:' + c.id);
+      if (t.key !== r.key) {
+        this.comp.upload(t.tex, r.canvas);
+        t.key = r.key;
+        t.w = r.w;
+        t.h = r.h;
+      }
+      return t;
+    }
     if (c.type === 'video') {
       const t = this.texFor('v:' + c.id);
       const f = videoFrame(layer);
-      if (f === 'keep' || !f) return t.w ? t : null;
+      if (f === 'keep' || !f) return this.reframe(ac, t.w ? t : null);
       this.comp.upload(t.tex, f.source);
       t.w = f.w;
       t.h = f.h;
       if (c.segment?.enabled) this.updateMask('g:' + c.id, f.source);
-      return t;
+      if (faceActive(c.face) && !c.vr?.enabled) {
+        const isEl = typeof HTMLVideoElement !== 'undefined' && f.source instanceof HTMLVideoElement;
+        this.faceSrc.set(c.id, {
+          source: f.source,
+          stamp: isEl ? (f.source as HTMLVideoElement).currentTime : sourceTime(c, c.start + layer.localT),
+          cacheable: !(isEl && (f.source as HTMLVideoElement).seeking),
+        });
+      }
+      return this.reframe(ac, t);
     }
     if (c.type === 'image' && c.assetId) {
       const t = this.texFor('i:' + c.assetId);
@@ -79,7 +114,11 @@ export class FrameRenderer {
         const bm = getBitmapSync(c.assetId);
         if (bm) this.updateMask('g:' + c.assetId, bm);
       }
-      return t;
+      if (faceActive(c.face) && !c.vr?.enabled) {
+        const bm = getBitmapSync(c.assetId);
+        if (bm && this.faceSrc.get(c.id)?.source !== bm) this.faceSrc.set(c.id, { source: bm, stamp: 0, cacheable: true });
+      }
+      return this.reframe(ac, t);
     }
     if (c.type === 'text' && c.text) {
       const scale = Math.min(W, H) / 1080;
@@ -175,7 +214,7 @@ export class FrameRenderer {
       };
     }
     if (opacity <= 0.001) return null;
-    const src = this.sourceFor(layer, videoFrame);
+    const src = this.sourceFor(layer, videoFrame, c);
     if (!src || !src.w) return null;
     const scale = getProp(c, 'scale', lt) * fx.scale;
     const rot = ((getProp(c, 'rotation', lt) + fx.rotation) * Math.PI) / 180;
@@ -186,7 +225,7 @@ export class FrameRenderer {
     if (c.type === 'text') {
       fullW = src.w * scale;
       fullH = src.h * scale;
-    } else if (c.fit === 'fill' || c.type === 'drawing') {
+    } else if (c.fit === 'fill' || c.type === 'drawing' || c.placeholder || c.vr?.enabled) {
       fullW = W * scale;
       fullH = H * scale;
     } else {
@@ -204,16 +243,49 @@ export class FrameRenderer {
     const cos = Math.cos(rot);
     const sin = Math.sin(rot);
     const m = c.mask;
+    const cx = W / 2 + x * W + ox * cos - oy * sin;
+    const cy = H / 2 + y * H + ox * sin + oy * cos;
+    const uvRect: [number, number, number, number] = [cr.left, cr.top, 1 - cr.left - cr.right, 1 - cr.top - cr.bottom];
+    if (faceActive(c.face) && (c.type === 'video' || c.type === 'image') && !c.vr?.enabled && !c.placeholder) {
+      // Filtre visage : passe placée avant les autres effets (comme une vraie prise de vue avec le filtre).
+      const fr = this.faceSrc.get(c.id);
+      const faces = fr ? detectFaces('f:' + c.id, fr.stamp, fr.source, fr.cacheable) : null;
+      if (faces?.length) {
+        const map = (sx: number, sy: number): Pt => {
+          let u = ((c.transform.flipH ? 1 - sx : sx) - uvRect[0]) / uvRect[2];
+          let v = ((c.transform.flipV ? 1 - sy : sy) - uvRect[1]) / uvRect[3];
+          u = (u - 0.5) * qw;
+          v = (v - 0.5) * qh;
+          return [cx + u * cos - v * sin, cy + u * sin + v * cos];
+        };
+        const ff = buildFaceFrame(c.id, c.face!, faces, map, W, H, lt);
+        const layers = faceCanvases(c.id, W, H);
+        const blank = this.texFor('blank').tex;
+        const tOv = this.texFor('fo:' + c.id);
+        const tTint = this.texFor('ft:' + c.id);
+        if (ff.overlay) this.comp.upload(tOv.tex, layers.ov);
+        if (ff.tint) this.comp.upload(tTint.tex, layers.tint);
+        common.effects.unshift({
+          key: 'face',
+          source: FACE_SHADER,
+          params: [],
+          time: lt,
+          textures: [{ name: 'u_ov', tex: ff.overlay ? tOv.tex : blank }, { name: 'u_tint', tex: ff.tint ? tTint.tex : blank }],
+          vec4s: [{ name: 'u_wa', data: ff.wa }, { name: 'u_wb', data: ff.wb }, { name: 'u_fa', data: ff.fa }, { name: 'u_fb', data: ff.fb }],
+          ints: [{ name: 'u_wn', value: ff.wn }, { name: 'u_fn', value: ff.fn }, { name: 'u_layers', value: (ff.tint ? 1 : 0) | (ff.overlay ? 2 : 0) }],
+        });
+      }
+    }
     return {
       ...common,
       kind: 'layer',
       src,
-      cx: W / 2 + x * W + ox * cos - oy * sin,
-      cy: H / 2 + y * H + ox * sin + oy * cos,
+      cx,
+      cy,
       w: qw,
       h: qh,
       rotation: rot,
-      uvRect: [cr.left, cr.top, 1 - cr.left - cr.right, 1 - cr.top - cr.bottom],
+      uvRect,
       flipH: c.transform.flipH,
       flipV: c.transform.flipV,
       bgBlur: c.bgBlur && c.type !== 'text' && c.type !== 'drawing',

@@ -6,10 +6,14 @@ import { uid } from '../state/defaults';
 import { PEAKS_PER_SEC, registerFile, setPeaks, setStatus, setThumb, useMedia } from './registry';
 import { saveFile, saveMeta } from '../persist/db';
 import { registerFontFile } from './fonts';
+import { looks360 } from '../engine/vr360';
+import { toast } from '../state/store';
 
-const VIDEO_EXT = /\.(mp4|m4v|mov|webm|mkv|avi|3gp|mts|m2ts|hevc)$/i;
+const VIDEO_EXT = /\.(mp4|m4v|mov|webm|mkv|avi|3gp|mts|m2ts|hevc|insv|360|lrv)$/i;
 const AUDIO_EXT = /\.(mp3|wav|m4a|aac|ogg|oga|opus|flac|aif|aiff|caf|weba)$/i;
-const IMAGE_EXT = /\.(png|jpe?g|gif|webp|avif|bmp|svg|heic|heif)$/i;
+const IMAGE_EXT = /\.(png|jpe?g|gif|webp|avif|bmp|svg|heic|heif|insp)$/i;
+/** Fichiers bruts Insta360 (deux objectifs fisheye côte à côte). */
+const RAW_360 = /\.ins[vp]$/i;
 
 export function detectKind(f: File): AssetKind | null {
   if (/\.cube$/i.test(f.name)) return 'lut';
@@ -128,9 +132,12 @@ export interface Incoming {
   handle?: FileSystemFileHandle;
 }
 
-export async function importOne({ file, handle }: Incoming): Promise<Asset | null> {
-  const kind = detectKind(file);
+export async function importOne({ file: original, handle }: Incoming): Promise<Asset | null> {
+  const kind = detectKind(original);
   if (!kind) return null;
+  // Les fichiers Insta360 sont des MP4 / JPEG avec une autre extension : on aide le navigateur à les lire.
+  const raw360 = RAW_360.test(original.name);
+  const file = raw360 && !original.type ? new File([original], original.name, { type: kind === 'video' ? 'video/mp4' : 'image/jpeg' }) : original;
   const id = uid('a_');
   const asset: Asset = {
     id,
@@ -198,6 +205,17 @@ export async function importOne({ file, handle }: Incoming): Promise<Asset | nul
     }
     if (kind === 'video' || kind === 'audio') {
       if (!asset.duration || !isFinite(asset.duration)) throw new Error('durée inconnue');
+    }
+    if ((kind === 'video' || kind === 'image') && asset.width) {
+      if (looks360(asset.width, asset.height) || (raw360 && Math.abs(asset.width / asset.height - 2) < 0.05)) {
+        asset.is360 = true;
+        asset.dualFisheye = raw360;
+        toast(raw360
+          ? `« ${asset.name} » : fichier brut Insta360 détecté (mode approximatif). Pour un rendu parfait, exporte-le en vidéo 360° depuis l'appli Insta360.`
+          : `🌐 « ${asset.name} » est une ${kind === 'video' ? 'vidéo' : 'photo'} 360° : ajoute-la puis fais glisser l'aperçu pour choisir le cadrage.`);
+      } else if (raw360) {
+        toast(`« ${asset.name} » : ce fichier Insta360 ne contient qu'un objectif. Exporte-le en vidéo 360° depuis l'appli Insta360 puis importe le MP4.`);
+      }
     }
   } catch (e) {
     console.warn('Import impossible', file.name, e);

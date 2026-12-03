@@ -74,9 +74,9 @@ export const TOOLS: Tool[] = [
   },
   {
     name: 'list_catalog',
-    description: "Liste les éléments disponibles d'une bibliothèque, avec leurs identifiants : filtres, effets vidéo, transitions (445 transitions GL + classiques), animations d'entrée/sortie, animations en boucle, styles de texte, polices, bruitages (464, cherche avec des mots-clés en français). Utilise 'query' pour filtrer (recherche dans le nom et les catégories).",
+    description: "Liste les éléments disponibles d'une bibliothèque, avec leurs identifiants : filtres, effets vidéo, transitions (445 transitions GL + classiques), animations d'entrée/sortie, animations en boucle, styles de texte, polices, bruitages (464, cherche avec des mots-clés en français), effets visage façon Snapchat, modèles à remplir (TikTok, Reels, YouTube). Utilise 'query' pour filtrer (recherche dans le nom et les catégories).",
     input_schema: S('', {
-      kind: { type: 'string', enum: ['filters', 'effects', 'transitions', 'animations', 'loops', 'text_styles', 'fonts', 'sound_effects'] },
+      kind: { type: 'string', enum: ['filters', 'effects', 'transitions', 'animations', 'loops', 'text_styles', 'fonts', 'sound_effects', 'face_lenses', 'fill_templates'] },
       query: { type: 'string' },
     }, ['kind']),
   },
@@ -273,8 +273,27 @@ export const TOOLS: Tool[] = [
   },
   {
     name: 'apply_template',
-    description: 'Applique un modèle de montage complet : intro, outro, travel (voyage), vlog, tiktok, cinema, retro.',
-    input_schema: S('', { template_id: { type: 'string', enum: ['intro', 'outro', 'travel', 'vlog', 'tiktok', 'cinema', 'retro'] } }, ['template_id']),
+    description: "Applique un style rapide au montage actuel (intro, outro, travel, vlog, tiktok, cinema, retro), OU un modèle à remplir complet (identifiants de list_catalog kind='fill_templates', ex. mini-vlog, grwm, top5, travel-film) : ce dernier REMPLACE la timeline par des cases à remplir (rythme, transitions, textes, musique), puis les remplit avec les vidéos de la médiathèque. Demande confirmation à l'utilisateur avant un modèle à remplir si la timeline n'est pas vide.",
+    input_schema: S('', { template_id: { type: 'string' }, fill_with_asset_ids: ID_LIST }, ['template_id']),
+  },
+  {
+    name: 'fill_placeholders',
+    description: "Remplit les cases vides d'un modèle (clips 'placeholder' de get_project_state) avec des médias : soit une case précise (clip_id + asset_id), soit toutes, dans l'ordre, avec asset_ids (par défaut les vidéos non utilisées de la médiathèque).",
+    input_schema: S('', { clip_id: { type: 'string' }, asset_id: { type: 'string' }, asset_ids: ID_LIST }),
+  },
+  {
+    name: 'apply_face_filter',
+    description: "Filtre visage façon Snapchat qui suit les visages (jusqu'à 3) : 'lens' = identifiant d'effet (list_catalog kind='face_lenses', ex. dog, sunglasses, crown, rainbow, big-eyes) ou 'none' ; 'beauty' = retouche prédéfinie (natural, glam, soft, doll, night, v-shape, reset) ; 'values' = réglages fins (smooth, glow, lips, blush, shadow : 0..1 ; eyes, slim, chin, nose, mouth, smile, head : -1..1 ; amount : 0..2 ; lipColor, blushColor, shadowColor : couleur #rrggbb). 'remove' = true retire tout.",
+    input_schema: S('', { clip_ids: ID_LIST, lens: { type: 'string' }, beauty: { type: 'string' }, values: { type: 'object' }, remove: { type: 'boolean' } }, ['clip_ids']),
+  },
+  {
+    name: 'set_360_view',
+    description: "Vidéo 360° (Insta360…) : active/désactive le mode 360 et règle le cadrage. preset : normal, wide, planet (petite planète), rabbit (terrier de lapin), crystal, selfie. yaw (-180..180, gauche/droite), pitch (-90..90, haut/bas), roll (inclinaison), fov (30..300, zoom), planet (0..1, déformation petite planète). Avec 'time' (secondes, timeline), pose une image clé de cadrage à cet instant : plusieurs images clés = mouvement de caméra animé. source 'dfisheye' pour un fichier brut double fisheye.",
+    input_schema: S('', {
+      clip_id: { type: 'string' }, enabled: { type: 'boolean' }, preset: { type: 'string' },
+      yaw: { type: 'number' }, pitch: { type: 'number' }, roll: { type: 'number' }, fov: { type: 'number' }, planet: { type: 'number' },
+      time: { type: 'number' }, source: { type: 'string', enum: ['equirect', 'dfisheye'] }, clear_keyframes: { type: 'boolean' },
+    }, ['clip_id']),
   },
   {
     name: 'add_sound_effect',
@@ -338,6 +357,9 @@ function clipSummary(c: Clip, trackIndex: number) {
   if (c.role === 'caption') o.caption = true;
   if (c.segment?.enabled) o.background_removed = true;
   if (c.motion) o.stabilized = true;
+  if (c.placeholder) o.placeholder = c.placeholder.label;
+  if (c.face) o.face_filter = { lens: c.face.lens, ...Object.fromEntries(Object.entries(c.face).filter(([k, v]) => typeof v === 'number' && v !== 0 && k !== 'amount')) };
+  if (c.vr?.enabled) o.video_360 = { source: c.vr.source, yaw: c.vr.yaw, pitch: c.vr.pitch, roll: c.vr.roll, fov: c.vr.fov, planet: c.vr.planet };
   if (c.linkId) o.linked = c.linkId;
   if (c.groupId) o.group = c.groupId;
   const afx = Object.entries(c.audioFx ?? {}).filter(([, v]) => v);
@@ -376,7 +398,7 @@ export function projectState() {
       .map((c) => ({ c, ti: p.tracks.findIndex((t) => t.id === c.trackId) }))
       .sort((a, b) => a.ti - b.ti || a.c.start - b.c.start)
       .map(({ c, ti }) => clipSummary(c, ti)),
-    assets: p.assets.map((a) => ({ id: a.id, name: a.name, kind: a.kind, duration: r3(a.duration), width: a.width, height: a.height, has_audio: a.hasAudio })),
+    assets: p.assets.map((a) => ({ id: a.id, name: a.name, kind: a.kind, duration: r3(a.duration), width: a.width, height: a.height, has_audio: a.hasAudio, ...(a.is360 ? { is_360: true } : {}) })),
     markers: p.markers.map((m) => ({ time: r3(m.t), label: m.label })),
     magnetic_main_track: !!p.magnetic,
     notes: 'Piste 0 = tout en haut (dessinée par-dessus). Coordonnées x/y en fraction de l\'image, 0 = centre, y positif vers le bas.',
@@ -433,6 +455,17 @@ async function listCatalog(kind: string, query?: string): Promise<ResultContent>
         results: list.map((x) => ({ id: x.id, name: x.name, category: x.cat, duration: x.duration })),
         hint: q ? undefined : 'Passe une query (ex. « porte », « explosion », « chat ») pour obtenir des identifiants.',
       });
+    }
+    case 'face_lenses': {
+      const { FACE_LENSES, BEAUTY_PRESETS } = await import('../engine/face');
+      return ok({
+        lenses: FACE_LENSES.filter((l) => match(l.id, l.name, l.cat)).map((l) => ({ id: l.id, name: l.name, category: l.cat, reacts_to: l.hint })),
+        beauty_presets: BEAUTY_PRESETS.map((b) => ({ id: b.id, name: b.name })),
+      });
+    }
+    case 'fill_templates': {
+      const { FILL_TEMPLATES, templateDuration } = await import('../state/fillTemplates');
+      return ok(FILL_TEMPLATES.filter((t) => match(t.id, t.name, t.cat, t.desc)).map((t) => ({ id: t.id, name: t.name, category: t.cat, ratio: t.ratio, shots: t.slots.length, duration: r3(templateDuration(t)), description: t.desc })));
     }
   }
   throw new InputError('Bibliothèque inconnue.');
@@ -757,11 +790,107 @@ export async function execTool(name: string, input: unknown): Promise<{ content:
         return { content: ok({ updated: ids.length }), label: 'Vitesse' };
       }
       case 'apply_template': {
+        const id = str(o, 'template_id')!;
+        const { FILL_TEMPLATES } = await import('../state/fillTemplates');
+        const ft = FILL_TEMPLATES.find((x) => x.id === id);
+        if (ft) {
+          const { applyFillTemplate } = await import('../state/fillTemplates');
+          const { fillAllPlaceholders } = await import('../state/actions');
+          const assetIds = Array.isArray(o.fill_with_asset_ids) ? strs(o, 'fill_with_asset_ids') : undefined;
+          await applyFillTemplate(ft, { noConfirm: true });
+          if (assetIds?.length) fillAllPlaceholders(assetIds);
+          const left = s().project.clips.filter((c) => c.placeholder).length;
+          return { content: ok({ applied: ft.id, empty_slots_left: left }), label: `Modèle « ${ft.name} »` };
+        }
         const { TEMPLATES } = await import('../state/templates');
-        const t = TEMPLATES.find((x) => x.id === o.template_id);
-        if (!t) throw new InputError('Modèle inconnu.');
+        const t = TEMPLATES.find((x) => x.id === id);
+        if (!t) throw new InputError("Modèle inconnu. Utilise list_catalog kind='fill_templates'.");
         await t.run();
         return { content: ok({ applied: t.id }), label: `Modèle « ${t.name} »` };
+      }
+      case 'fill_placeholders': {
+        const { fillAllPlaceholders, fillPlaceholder } = await import('../state/actions');
+        const clipId = str(o, 'clip_id', true);
+        if (clipId) {
+          const assetId = str(o, 'asset_id')!;
+          if (!s().project.assets.some((a) => a.id === assetId)) throw new InputError('Média introuvable.');
+          fillPlaceholder(existing([clipId])[0], assetId);
+          return { content: ok({ filled: 1 }), label: 'Remplit une case' };
+        }
+        const n = fillAllPlaceholders(Array.isArray(o.asset_ids) ? strs(o, 'asset_ids') : undefined);
+        return { content: ok({ filled: n, empty_slots_left: s().project.clips.filter((c) => c.placeholder).length }), label: `Remplit ${n} case${n > 1 ? 's' : ''}` };
+      }
+      case 'apply_face_filter': {
+        const ids = existing(strs(o, 'clip_ids'));
+        const { setFaceLens, setFaceValues, removeFace } = await import('../state/actions');
+        const { BEAUTY_PRESETS, FACE_LENS_BY_ID } = await import('../engine/face');
+        if (o.remove) {
+          removeFace(ids);
+          return { content: ok({ removed: true }), label: 'Retire le filtre visage' };
+        }
+        const done: string[] = [];
+        const lens = str(o, 'lens', true);
+        if (lens !== undefined) {
+          const lid = lens === 'none' || lens === '' ? null : lens;
+          if (lid && !FACE_LENS_BY_ID.has(lid)) throw new InputError("Effet visage inconnu. Utilise list_catalog kind='face_lenses'.");
+          setFaceLens(ids, lid);
+          done.push(lid ? FACE_LENS_BY_ID.get(lid)!.name : 'aucun effet');
+        }
+        const beauty = str(o, 'beauty', true);
+        if (beauty) {
+          const b = BEAUTY_PRESETS.find((x) => x.id === beauty);
+          if (!b) throw new InputError('Retouche inconnue : natural, glam, soft, doll, night, v-shape, reset.');
+          setFaceValues(ids, b.values);
+          done.push(b.name);
+        }
+        if (o.values && typeof o.values === 'object') {
+          const allowed = new Set(['amount', 'smooth', 'glow', 'eyes', 'slim', 'chin', 'nose', 'mouth', 'smile', 'head', 'lips', 'blush', 'shadow', 'lipColor', 'blushColor', 'shadowColor']);
+          const vals: Obj = {};
+          for (const [k, v] of Object.entries(o.values as Obj)) {
+            if (!allowed.has(k)) continue;
+            if (k.endsWith('Color') ? typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(v) : typeof v === 'number' && isFinite(v)) vals[k] = k.endsWith('Color') ? v : Math.max(-2, Math.min(2, v as number));
+          }
+          setFaceValues(ids, vals);
+          done.push('réglages');
+        }
+        return { content: ok({ applied: done, clips: ids }), label: `Visage : ${done.join(', ') || 'rien'}` };
+      }
+      case 'set_360_view': {
+        const id = existing([str(o, 'clip_id')!])[0];
+        const { setVr, setVrKeyframe, clearVrKeyframes } = await import('../state/actions');
+        const { VR_PRESETS } = await import('../engine/vr360');
+        const { defaultVr } = await import('../state/defaults');
+        if (o.enabled === false) {
+          setVr([id], null);
+          return { content: ok({ enabled: false }), label: 'Désactive le 360°' };
+        }
+        const clip = () => s().project.clips.find((c) => c.id === id)!;
+        if (clip().type !== 'video' && clip().type !== 'image') throw new InputError('Le 360° ne marche que sur une vidéo ou une photo.');
+        if (!clip().vr?.enabled) setVr([id], { ...defaultVr(o.source === 'dfisheye'), enabled: true });
+        if (o.source === 'equirect' || o.source === 'dfisheye') setVr([id], { source: o.source });
+        if (o.clear_keyframes) clearVrKeyframes(id, -1, clip().duration + 1);
+        const view: Record<string, number> = {};
+        const pr = str(o, 'preset', true);
+        if (pr) {
+          const p = VR_PRESETS.find((x) => x.id === pr);
+          if (!p) throw new InputError('Préréglage inconnu : ' + VR_PRESETS.map((x) => x.id).join(', '));
+          Object.assign(view, p.view);
+        }
+        for (const k of ['yaw', 'pitch', 'roll', 'fov', 'planet'] as const) {
+          const v = num(o, k, true);
+          if (v !== undefined) view[k] = v;
+        }
+        if (view.fov !== undefined) view.fov = Math.max(30, Math.min(300, view.fov));
+        if (view.planet !== undefined) view.planet = Math.max(0, Math.min(1, view.planet));
+        if (view.pitch !== undefined) view.pitch = Math.max(-90, Math.min(90, view.pitch));
+        const t = num(o, 'time', true);
+        if (t !== undefined) {
+          const c = clip();
+          const lt = Math.max(0, Math.min(c.duration, t - c.start));
+          const cur = c.vr!;
+          setVrKeyframe(id, lt, { yaw: cur.yaw, pitch: cur.pitch, roll: cur.roll, fov: cur.fov, planet: cur.planet, ...view });
+        } else if (Object.keys(view).length) setVr([id], view);
+        return { content: ok({ video_360: clip().vr, keyframed_at: t }), label: t !== undefined ? 'Image clé de cadrage 360°' : 'Cadrage 360°' };
       }
       case 'add_sound_effect': {
         const { SFX_BY_ID, searchSfx } = await import('../media/sfx');

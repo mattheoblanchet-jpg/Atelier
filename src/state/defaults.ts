@@ -1,4 +1,4 @@
-import type {
+import type { FaceFx, Vr360,
   Asset,
   AudioFx,
   Clip,
@@ -119,8 +119,20 @@ export function makeClip(type: ClipType, trackId: string, start: number, duratio
     segment: { enabled: false, threshold: 0.5, feather: 0.15 },
     motion: null,
     drawing: type === 'drawing' ? { strokes: [], reveal: 'none', revealDuration: 2 } : null,
+    face: null,
+    vr: asset?.is360 && (type === 'video' || type === 'image') ? defaultVr(asset.dualFisheye) : null,
+    placeholder: null,
   };
 }
+
+export const defaultFace = (): FaceFx => ({
+  lens: null, amount: 1, smooth: 0, glow: 0, eyes: 0, slim: 0, chin: 0, nose: 0, mouth: 0, smile: 0, head: 0,
+  lips: 0, lipColor: '#c2185b', blush: 0, blushColor: '#ff6f91', shadow: 0, shadowColor: '#7b4b94',
+});
+
+export const defaultVr = (dual = false): Vr360 => ({
+  enabled: true, source: dual ? 'dfisheye' : 'equirect', yaw: 0, pitch: 0, roll: 0, fov: 80, planet: 0, lensFov: 200,
+});
 
 export const defaultAudioFx = (): AudioFx => ({
   eqLow: 0, eqMid: 0, eqHigh: 0, denoise: 0, voice: false, compressor: 0, pitch: 0, echo: 0, reverb: 0,

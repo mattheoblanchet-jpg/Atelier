@@ -5,7 +5,7 @@ import { produce, type Draft } from 'immer';
 import type { Project } from '../types';
 import { makeProject } from './defaults';
 
-export type LeftTab = 'media' | 'audio' | 'sfx' | 'text' | 'stickers' | 'effects' | 'filters' | 'transitions' | 'templates';
+export type LeftTab = 'media' | 'audio' | 'sfx' | 'text' | 'stickers' | 'face' | 'effects' | 'filters' | 'transitions' | 'templates';
 
 export type StudioTab = 'synth' | 'edit' | 'beat';
 /** Son à ouvrir dans le studio (pour le retoucher). */

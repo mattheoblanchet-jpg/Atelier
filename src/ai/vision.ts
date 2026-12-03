@@ -7,7 +7,7 @@ import { bumpMedia } from '../media/registry';
 const base = (p: string) => new URL(p, document.baseURI).href;
 
 let fileset: Promise<unknown> | null = null;
-async function files() {
+export async function files() {
   const { FilesetResolver } = await import('@mediapipe/tasks-vision');
   fileset ??= FilesetResolver.forVisionTasks(base('mediapipe'));
   return fileset as ReturnType<typeof FilesetResolver.forVisionTasks>;

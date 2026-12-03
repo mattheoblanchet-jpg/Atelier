@@ -1,10 +1,11 @@
 // Panneau de gauche : médias, audio (dont voix off), textes, effets, transitions.
 
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { AudioLines, AudioWaveform, Captions, LayoutTemplate, Clapperboard, Film, Image as ImageIcon, Layers, Mic, Music, Palette, PenLine, Plus, Search, Smile, Sparkles, Square, Trash2, Type, Upload, X } from 'lucide-react';
+import { AudioLines, AudioWaveform, Captions, LayoutTemplate, Clapperboard, Film, Image as ImageIcon, Layers, Mic, Music, Palette, PenLine, Plus, ScanFace, Search, Smile, Sparkles, Square, Trash2, Type, Upload, X } from 'lucide-react';
 import { SubtitlesDialog } from './SubtitlesDialog';
-import { TEMPLATES } from '../state/templates';
+import { TemplatesTab } from './TemplatesTab';
 import { SoundsTab } from './SoundsTab';
+import { FaceTab } from './FaceTab';
 import { MUSIC_STYLES, generateMusic } from '../media/music';
 import { encodeWav } from '../export/exporter';
 import { Slider, Toggle } from './controls';
@@ -30,6 +31,7 @@ const TABS: { id: LeftTab; label: string; icon: React.ReactNode }[] = [
   { id: 'sfx', label: 'Bruitages', icon: <AudioWaveform size={18} /> },
   { id: 'text', label: 'Texte', icon: <Type size={18} /> },
   { id: 'stickers', label: 'Stickers', icon: <Smile size={18} /> },
+  { id: 'face', label: 'Visage', icon: <ScanFace size={18} /> },
   { id: 'effects', label: 'Effets', icon: <Sparkles size={18} /> },
   { id: 'filters', label: 'Filtres', icon: <Palette size={18} /> },
   { id: 'transitions', label: 'Transitions', icon: <Clapperboard size={18} /> },
@@ -55,6 +57,7 @@ export function LeftPanel() {
         {tab === 'sfx' && <SoundsTab />}
         {tab === 'text' && <TextTab />}
         {tab === 'stickers' && <StickersTab />}
+        {tab === 'face' && <FaceTab />}
         {tab === 'effects' && <EffectsTab />}
         {tab === 'filters' && <FiltersTab />}
         {tab === 'transitions' && <TransitionsTab />}
@@ -83,6 +86,7 @@ function AssetCard({ a }: { a: Asset }) {
       <div className="asset-thumb">
         {thumb ? <img src={thumb} alt="" draggable={false} /> : a.kind === 'audio' ? <AudioLines size={28} /> : a.kind === 'image' ? <ImageIcon size={28} /> : <Film size={28} />}
         {a.duration > 0 && <span className="asset-dur">{fmtTime(a.duration)}</span>}
+        {a.is360 && <span className="asset-360" title="Vidéo 360° : sélectionne le clip puis fais glisser l'aperçu pour cadrer">360°</span>}
         {used && <span className="asset-used" title="Utilisé dans la timeline" />}
         {hasProxy && <span className="asset-proxy" title="Proxy créé : aperçu fluide">P</span>}
         {a.kind === 'video' && !hasProxy && (
@@ -605,22 +609,3 @@ function TransitionsTab() {
   );
 }
 
-// ---------- Modèles ----------
-
-function TemplatesTab() {
-  const [busy, setBusy] = useState<string | null>(null);
-  return (
-    <div className="tab-pane">
-      <p className="hint">Un clic applique un montage complet sur ta timeline. Tout s'annule d'un seul Ctrl/Cmd+Z.</p>
-      {TEMPLATES.map((t) => (
-        <button key={t.id} className="template" disabled={!!busy} onClick={async () => { setBusy(t.id); try { await t.run(); } finally { setBusy(null); } }}>
-          <span className="template-emoji">{t.emoji}</span>
-          <span className="template-meta">
-            <strong>{t.name}{busy === t.id ? ' — en cours…' : ''}</strong>
-            <span>{t.description}</span>
-          </span>
-        </button>
-      ))}
-    </div>
-  );
-}

@@ -31,6 +31,8 @@ import { audioGain, audioWindows, isGLTransition, projectDuration, sourceSpan, s
 import { buildChain, ensureWorklets, isNeutral, reverseBuffer, timeStretch } from '../engine/audioChain';
 import { loadTransitions } from '../engine/gltransitions';
 import { segmenter } from '../ai/vision';
+import { faceLandmarker } from '../ai/face';
+import { faceActive } from '../engine/face';
 import { ensureFonts } from '../engine/text';
 import { getBitmap, getFile, getLut } from '../media/registry';
 
@@ -329,6 +331,10 @@ export async function exportVideo(project: Project, opts: ExportOptions): Promis
     onProgress(0, 'Chargement du détourage IA…');
     await segmenter();
   }
+  if (p.clips.some((c) => faceActive(c.face))) {
+    onProgress(0, 'Chargement du suivi du visage…');
+    await faceLandmarker();
+  }
   await ensureFonts(p.clips.filter((c) => c.text).map((c) => c.text!));
   for (const a of p.assets) {
     if (a.kind === 'image') await getBitmap(a.id).catch(() => null);
@@ -501,6 +507,7 @@ export async function exportFrame(project: Project, t: number, width: number, he
   if (p.clips.some((c) => c.segment?.enabled)) {
     await segmenter();
   }
+  if (p.clips.some((c) => faceActive(c.face))) await faceLandmarker();
   await ensureFonts(p.clips.filter((c) => c.text).map((c) => c.text!));
   for (const a of p.assets) if (a.kind === 'image') await getBitmap(a.id).catch(() => null);
   const canvas = document.createElement('canvas');

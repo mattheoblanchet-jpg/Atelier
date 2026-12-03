@@ -6,6 +6,7 @@ import type {
   Asset,
   Clip,
   ClipType,
+  FaceFx,
   Project,
   SpeedPoint,
   Stroke,
@@ -13,9 +14,10 @@ import type {
   Track,
   TrackKind,
   TransitionType,
+  Vr360,
 } from '../types';
-import { defaultColor as defaultColorParams, makeClip, makeTrack, uid } from './defaults';
-import { select, toast, update, useEditor } from './store';
+import { defaultColor as defaultColorParams, defaultFace, defaultVr, makeClip, makeTrack, uid } from './defaults';
+import { beginBatch, endBatch, select, toast, update, useEditor } from './store';
 import { clipEnd, curveAverage, EPS, getBase, getProp, projectDuration, setBase, sourceOffset, sourceSpan, sourceTime } from '../engine/timeline';
 import { EFFECTS_BY_ID, defaultEffectParams } from '../engine/effects';
 import { PEAKS_PER_SEC, useMedia } from '../media/registry';
@@ -1078,4 +1080,129 @@ export async function matchColor(ids: string[], refId: string) {
     c.filterName = null;
   });
   toast('Couleurs harmonisées avec le plan de référence.');
+}
+
+// ---------- Filtres visage ----------
+
+/** Applique (ou retire avec null) un effet visage sur les clips vidéo / photo. */
+export function setFaceLens(ids: string[], lens: string | null) {
+  const s = useEditor.getState();
+  const targets = s.project.clips.filter((c) => ids.includes(c.id) && (c.type === 'video' || c.type === 'image') && !c.placeholder).map((c) => c.id);
+  if (!targets.length) {
+    toast('Sélectionne d\'abord une vidéo ou une photo avec un visage.');
+    return false;
+  }
+  updateClips(targets, (c) => {
+    c.face = { ...(c.face ?? defaultFace()), lens };
+  });
+  return true;
+}
+
+export function setFaceValues(ids: string[], values: Partial<FaceFx>, mergeKey?: string) {
+  updateClips(ids, (c) => {
+    if (c.type !== 'video' && c.type !== 'image') return;
+    c.face = { ...(c.face ?? defaultFace()), ...values };
+  }, mergeKey);
+}
+
+export function removeFace(ids: string[]) {
+  updateClips(ids, (c) => {
+    c.face = null;
+    for (const k of Object.keys(c.keyframes)) if (k.startsWith('face.')) delete c.keyframes[k];
+  });
+}
+
+// ---------- Vidéos 360° ----------
+
+export function setVr(ids: string[], values: Partial<Vr360> | null, mergeKey?: string) {
+  updateClips(ids, (c) => {
+    if (c.type !== 'video' && c.type !== 'image') return;
+    if (!values) {
+      c.vr = null;
+      for (const k of Object.keys(c.keyframes)) if (k.startsWith('vr.')) delete c.keyframes[k];
+      return;
+    }
+    c.vr = { ...(c.vr ?? defaultVr()), ...values };
+    if (c.vr.enabled) c.fit = 'fill';
+  }, mergeKey);
+}
+
+/** Pose (ou remplace) une image clé de cadrage 360° à l'instant local lt, avec les valeurs données. */
+export function setVrKeyframe(id: string, lt: number, view: Partial<Record<'yaw' | 'pitch' | 'roll' | 'fov' | 'planet', number>>, mergeKey?: string) {
+  update((p) => {
+    const c = p.clips.find((x) => x.id === id);
+    if (!c || !c.vr) return;
+    for (const [k, v] of Object.entries(view)) {
+      if (v == null) continue;
+      const path = 'vr.' + k;
+      const kfs = c.keyframes[path] ?? [];
+      const i = kfs.findIndex((x) => Math.abs(x.t - lt) <= 1 / p.fps / 2 + 1e-6);
+      if (i >= 0) kfs[i].v = v;
+      else {
+        kfs.push({ t: lt, v, ease: 'ease' });
+        kfs.sort((a, b) => a.t - b.t);
+      }
+      c.keyframes[path] = kfs;
+    }
+  }, mergeKey);
+}
+
+/** Supprime les images clés de cadrage entre deux instants locaux (avant un enregistrement en direct). */
+export function clearVrKeyframes(id: string, from: number, to: number, mergeKey?: string) {
+  update((p) => {
+    const c = p.clips.find((x) => x.id === id);
+    if (!c) return;
+    for (const k of ['yaw', 'pitch', 'roll', 'fov', 'planet']) {
+      const path = 'vr.' + k;
+      const kfs = c.keyframes[path];
+      if (!kfs) continue;
+      c.keyframes[path] = kfs.filter((x) => x.t < from - 1e-6 || x.t > to + 1e-6);
+      if (!c.keyframes[path]!.length) delete c.keyframes[path];
+    }
+  }, mergeKey);
+}
+
+// ---------- Cases à remplir (modèles) ----------
+
+/** Remplace une case vide de modèle par un média, en gardant effets, transitions et animations. */
+export function fillPlaceholder(clipId: string, assetId: string) {
+  const s = useEditor.getState();
+  const asset = s.project.assets.find((a) => a.id === assetId);
+  if (!asset || (asset.kind !== 'video' && asset.kind !== 'image')) return false;
+  update((p) => {
+    const c = p.clips.find((x) => x.id === clipId);
+    if (!c) return;
+    c.type = asset.kind === 'image' ? 'image' : 'video';
+    c.assetId = asset.id;
+    c.name = asset.name;
+    c.fit = asset.is360 ? 'fill' : 'cover';
+    c.vr = asset.is360 ? defaultVr(asset.dualFisheye) : null;
+    // Pour une vidéo plus longue que la case, on prend un passage vers le début (après la première seconde).
+    c.inPoint = asset.kind === 'video' ? Math.max(0, Math.min(1, asset.duration - c.duration * c.speed)) : 0;
+    if (asset.kind === 'video' && asset.duration < c.duration * c.speed) c.speed = Math.max(0.25, asset.duration / c.duration);
+    c.placeholder = null;
+  });
+  return true;
+}
+
+/** Remplit toutes les cases vides dans l'ordre avec les médias donnés (ou ceux de la médiathèque pas encore utilisés). */
+export function fillAllPlaceholders(assetIds?: string[]) {
+  const s = useEditor.getState();
+  const p = s.project;
+  const slots = p.clips.filter((c) => c.placeholder).sort((a, b) => a.start - b.start || a.trackId.localeCompare(b.trackId));
+  if (!slots.length) return 0;
+  const used = new Set(p.clips.map((c) => c.assetId).filter(Boolean));
+  let pool = (assetIds ?? p.assets.filter((a) => (a.kind === 'video' || a.kind === 'image') && !used.has(a.id)).map((a) => a.id)).filter((id) => p.assets.some((a) => a.id === id && (a.kind === 'video' || a.kind === 'image')));
+  if (!pool.length && !assetIds) pool = p.assets.filter((a) => a.kind === 'video' || a.kind === 'image').map((a) => a.id);
+  if (!pool.length) return 0;
+  beginBatch();
+  try {
+    slots.forEach((c, i) => {
+      if (assetIds && i >= pool.length) return;
+      fillPlaceholder(c.id, pool[i % pool.length]);
+    });
+  } finally {
+    endBatch();
+  }
+  return Math.min(slots.length, assetIds ? pool.length : slots.length);
 }

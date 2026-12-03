@@ -14,6 +14,10 @@ export interface Asset {
   hasAudio: boolean;
   size: number;
   mime: string;
+  /** Vidéo ou photo 360° (détectée à l'import). */
+  is360?: boolean;
+  /** Fichier brut Insta360 (.insv / .insp) : deux objectifs fisheye. */
+  dualFisheye?: boolean;
 }
 
 export type TrackKind = 'video' | 'audio';
@@ -49,6 +53,50 @@ export interface Drawing {
   /** 'draw' : le dessin se trace progressivement (écriture animée). */
   reveal: 'none' | 'draw';
   revealDuration: number;
+}
+
+/** Filtre visage façon Snapchat : effet (oreilles, lunettes, arc-en-ciel…) + retouche du visage. */
+export interface FaceFx {
+  /** Effet visage choisi, ou null. */
+  lens: string | null;
+  /** Taille / intensité de l'effet (0..2). */
+  amount: number;
+  /** Lisser la peau 0..1. */
+  smooth: number;
+  /** Teint lumineux 0..1. */
+  glow: number;
+  /** Déformations -1..1 (0 = visage d'origine). */
+  eyes: number;
+  slim: number;
+  chin: number;
+  nose: number;
+  mouth: number;
+  smile: number;
+  head: number;
+  /** Maquillage 0..1 et couleurs. */
+  lips: number;
+  lipColor: string;
+  blush: number;
+  blushColor: string;
+  shadow: number;
+  shadowColor: string;
+}
+
+/** Vidéo ou photo 360° (Insta360, GoPro Max…) recadrée comme dans l'appli de la caméra. */
+export interface Vr360 {
+  enabled: boolean;
+  /** 'equirect' : vidéo 360 exportée (2:1) ; 'dfisheye' : fichier brut à deux objectifs. */
+  source: 'equirect' | 'dfisheye';
+  /** Direction du regard, en degrés. */
+  yaw: number;
+  pitch: number;
+  roll: number;
+  /** Champ de vision en degrés. */
+  fov: number;
+  /** 0 = vue normale, 1 = petite planète (projection stéréographique). */
+  planet: number;
+  /** Fichier brut : angle de chaque objectif (degrés). */
+  lensFov: number;
 }
 
 export type AnimProp = 'x' | 'y' | 'scale' | 'rotation' | 'opacity' | 'volume';
@@ -347,6 +395,12 @@ export interface Clip {
   motion: { fps: number; dx: number[]; dy: number[]; zoom: number } | null;
   /** Dessin à main levée (clips de type 'drawing'). */
   drawing?: Drawing | null;
+  /** Filtre visage (effet animé + retouche). */
+  face?: FaceFx | null;
+  /** Recadrage d'une vidéo 360°. */
+  vr?: Vr360 | null;
+  /** Case vide d'un modèle : à remplacer par une vidéo ou une photo. */
+  placeholder?: { label: string } | null;
 }
 
 export interface Marker {

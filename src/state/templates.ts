@@ -20,7 +20,7 @@ export interface Template {
 
 const st = () => useEditor.getState();
 
-async function addSfx(id: string, at: number) {
+export async function addSfx(id: string, at: number) {
   const def = SFX.find((x) => x.id === id);
   if (!def) return;
   const file = new File([encodeWav(await renderSfx(def))], `${def.name}.wav`, { type: 'audio/wav' });
@@ -28,7 +28,7 @@ async function addSfx(id: string, at: number) {
   if (a) addAssetClip(a.id, { start: at });
 }
 
-async function addMusic(style: string, seconds: number, name: string) {
+export async function addMusic(style: string, seconds: number, name: string, volume = 0.35) {
   const buf = await generateMusic(style, Math.max(10, seconds), Math.floor(Math.random() * 1e9));
   const file = new File([encodeWav(buf)], `${name}.wav`, { type: 'audio/wav' });
   const [a] = await importFiles([{ file }]);
@@ -36,14 +36,14 @@ async function addMusic(style: string, seconds: number, name: string) {
     addAssetClip(a.id, { start: 0 });
     const id = st().selection[0];
     updateClips([id], (c) => {
-      c.volume = 0.35;
+      c.volume = volume;
       c.fadeIn = 1;
       c.fadeOut = 2;
     });
   }
 }
 
-function addPresetText(presetId: string, at: number, duration: number, content?: string) {
+export function addPresetText(presetId: string, at: number, duration: number, content?: string) {
   const pr = TEXT_PRESETS.find((x) => x.id === presetId)!;
   useEditor.setState({ time: at });
   addTextClip(
@@ -64,7 +64,7 @@ function mainClips() {
   return p.clips.filter((c) => c.trackId === id).sort((a, b) => a.start - b.start);
 }
 
-function adjustment(at: number, duration: number, effect?: string, filter?: string) {
+export function adjustment(at: number, duration: number, effect?: string, filter?: string) {
   useEditor.setState({ time: at, selection: [] });
   addAdjustmentClip();
   const id = st().selection[0];

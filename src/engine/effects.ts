@@ -377,6 +377,74 @@ vec4 effect(vec2 uv){ vec4 b=src(uv); vec3 acc=vec3(0.); float al=0.0; vec2 p=uv
     glsl: `vec4 effect(vec2 uv){ vec4 b=src(uv); vec3 acc=vec3(0.); vec2 p=uv*vec2(u_res.x/u_res.y,1.0)*9.0; vec2 cell=floor(p); vec2 f=fract(p)-0.5; float h=hash(cell); vec2 o=vec2(sin(u_time*p_speed*(0.5+h)+h*6.0),cos(u_time*p_speed*(0.7+h)+h*3.0))*0.3; float d=length(f-o); float g=0.015/(d*d+0.015)*0.08*(0.5+0.5*sin(u_time*3.0+h*30.0)); acc=vec3(1.0,0.9,0.4)*g*step(1.0-p_density,h); vec3 c=rgbOf(b)+acc; float a=max(b.a,min(1.0,luma(acc))); return withRgb(c,a); }`,
   },
 
+
+  // ---------- Animés (v0.6) ----------
+  {
+    id: 'fireworks', name: "Feux d'artifice", cat: 'Particules',
+    params: [P('density', 'Nombre', 0, 1, 0.6), SPEED, P('size', 'Taille', 0.3, 2, 1)],
+    glsl: `vec4 effect(vec2 uv){ vec4 b=src(uv); float ar=u_res.x/u_res.y; vec2 q=uv*vec2(ar,1.0); vec3 acc=vec3(0.); for(int i=0;i<5;i++){ float fi=float(i); if(fi>=1.0+p_density*4.0) break; float per=1.6+hash(vec2(fi,3.0)); float tt=u_time*p_speed+fi*0.73; float n=floor(tt/per); float ph=fract(tt/per); vec2 c=vec2((0.15+0.7*hash(vec2(fi,n)))*ar,0.15+0.35*hash(vec2(n,fi+7.0))); vec3 col=hsv2rgb(vec3(hash(vec2(fi+n,1.0)),0.7,1.0)); float r=ph*0.28*p_size; for(int k=0;k<24;k++){ float a=float(k)*0.2618+hash(vec2(fi,n))*6.28; vec2 pp=c+vec2(cos(a),sin(a))*r+vec2(0.0,ph*ph*0.08); float d=length(q-pp); acc+=col*0.00015/(d*d+0.00006)*(1.0-ph)*(1.0-ph); } } acc=clamp(acc,0.0,1.0); vec3 c=1.0-(1.0-rgbOf(b))*(1.0-acc); return withRgb(c,max(b.a,luma(acc))); }`,
+  },
+  {
+    id: 'petals', name: 'Pétales qui tombent', cat: 'Particules',
+    params: [P('density', 'Densité', 0, 1, 0.5), SPEED, P('hue', 'Teinte', 0, 360, 340, 1)],
+    glsl: `vec4 effect(vec2 uv){ vec4 b=src(uv); vec3 col=rgbOf(b); float al=b.a; for(int l=0;l<3;l++){ float fl=float(l); vec2 p=uv*vec2(u_res.x/u_res.y,1.0)*(5.0+fl*3.0); p.y-=u_time*p_speed*(0.6+fl*0.25); p.x+=sin(u_time*0.8+p.y*0.7+fl)*0.4; vec2 cell=floor(p); vec2 f=fract(p)-0.5; float h=hash(cell+fl*9.0); float a=u_time*(1.0+h*2.0)+h*6.28; vec2 r=mat2(cos(a),sin(a),-sin(a),cos(a))*(f-(vec2(hash(cell+2.0),hash(cell+3.0))-0.5)*0.5); r.x*=0.55+0.45*abs(sin(a*1.7)); float d=length(r*vec2(1.0,1.8)); float m=smoothstep(0.12,0.09,d)*step(1.0-p_density,h); vec3 pc=hsv2rgb(vec3(p_hue/360.0+h*0.05,0.35+0.2*h,1.0))*(0.85+0.15*r.y*5.0); col=mix(col,pc,m); al=max(al,m); } return withRgb(col,al); }`,
+  },
+  {
+    id: 'shooting-stars', name: 'Étoiles filantes', cat: 'Particules',
+    params: [P('density', 'Nombre', 0, 1, 0.5), SPEED],
+    glsl: `vec4 effect(vec2 uv){ vec4 b=src(uv); float ar=u_res.x/u_res.y; vec2 q=uv*vec2(ar,1.0); vec3 acc=vec3(0.); for(int i=0;i<6;i++){ float fi=float(i); if(fi>=1.0+p_density*5.0) break; float per=2.5+hash(vec2(fi,1.0))*2.0; float tt=u_time*p_speed+fi*1.37; float n=floor(tt/per); float ph=fract(tt/per)*2.0; if(ph>1.0) continue; vec2 s=vec2(hash(vec2(n,fi))*ar*1.2,hash(vec2(fi,n+3.0))*0.4); vec2 dir=normalize(vec2(-1.0,0.45)); vec2 head=s+dir*ph*0.9; vec2 d=q-head; float along=dot(d,-dir); float across=length(d+dir*along); float tail=step(0.0,along)*smoothstep(0.25,0.0,along)*smoothstep(0.004,0.0,across); float glow=0.0004/(dot(d,d)+0.0004); acc+=vec3(1.0,0.95,0.8)*(tail*0.9+glow)*(1.0-ph); } acc=clamp(acc,0.0,1.0); vec3 c=1.0-(1.0-rgbOf(b))*(1.0-acc); return withRgb(c,max(b.a,luma(acc))); }`,
+  },
+  {
+    id: 'code-rain', name: 'Pluie de code', cat: 'Particules',
+    params: [P('density', 'Densité', 0, 1, 0.6), SPEED],
+    glsl: `vec4 effect(vec2 uv){ vec4 b=src(uv); vec2 g=vec2(u_res.x/u_res.y,1.0)*vec2(48.0,32.0); vec2 p=uv*g; float col=floor(p.x); float h=hash(vec2(col,1.0)); float y=p.y-u_time*p_speed*(6.0+h*10.0)-h*50.0; float cy=floor(y); float tr=fract(-y/(10.0+h*20.0)); float ch=step(0.5,hash(vec2(col,cy+floor(u_time*8.0*h))))*step(1.0-p_density,h); vec2 f=fract(p); float glyph=step(0.15,f.x)*step(f.x,0.85)*step(0.1,f.y)*step(f.y,0.9)*step(0.35,hash(floor(f*4.0)+vec2(col,cy))); float m=glyph*ch*pow(tr,2.0); vec3 c=rgbOf(b)*0.55+vec3(0.2,1.0,0.35)*m; return withRgb(c,max(b.a,m)); }`,
+  },
+  {
+    id: 'disco', name: 'Lumières disco', cat: 'Lumière',
+    params: [P('amount', 'Intensité', 0, 1, 0.6), SPEED],
+    glsl: `vec4 effect(vec2 uv){ vec4 b=src(uv); float ar=u_res.x/u_res.y; vec2 q=(uv-vec2(0.5,0.0))*vec2(ar,1.0); vec3 acc=vec3(0.); for(int i=0;i<4;i++){ float fi=float(i); float a=sin(u_time*p_speed*(0.7+fi*0.3)+fi*1.7)*0.9; vec2 dir=vec2(sin(a),cos(a)); float along=dot(q,dir); float across=abs(dot(q,vec2(-dir.y,dir.x))); float beam=smoothstep(0.06+along*0.12,0.0,across)*step(0.0,along); acc+=hsv2rgb(vec3(fract(fi*0.27+u_time*0.1),0.8,1.0))*beam; } vec2 dots=fract(uv*vec2(ar,1.0)*14.0+vec2(u_time*0.3,0.0))-0.5; float sp=smoothstep(0.12,0.0,length(dots))*step(0.7,hash(floor(uv*vec2(ar,1.0)*14.0+vec2(u_time*0.3,0.0))+floor(u_time*3.0))); acc+=vec3(sp)*0.6; vec3 c=rgbOf(b)*(1.0-p_amount*0.35)+acc*p_amount*0.7; return withRgb(c,b.a); }`,
+  },
+  {
+    id: 'camera-flash', name: "Flash d'appareil photo", cat: 'Lumière',
+    params: [P('every', 'Toutes les (s)', 0.3, 5, 1.2), P('amount', 'Intensité', 0, 1, 0.9)],
+    glsl: `vec4 effect(vec2 uv){ vec4 b=src(uv); float ph=fract(u_time/p_every); float f=exp(-ph*p_every*14.0)*p_amount; vec3 c=mix(rgbOf(b),vec3(1.0),f); return withRgb(c,b.a); }`,
+  },
+  {
+    id: 'light-sweep', name: 'Reflet qui passe', cat: 'Lumière',
+    params: [P('every', 'Toutes les (s)', 0.5, 6, 2), P('width', 'Largeur', 0.02, 0.4, 0.12), P('amount', 'Intensité', 0, 1, 0.6)],
+    glsl: `vec4 effect(vec2 uv){ vec4 b=src(uv); float ph=fract(u_time/p_every); float pos=-0.4+ph*2.2; float d=abs((uv.x+uv.y*0.5)-pos); float m=smoothstep(p_width,0.0,d)*p_amount; vec3 c=rgbOf(b)+vec3(m)*0.8; return withRgb(c,b.a); }`,
+  },
+  {
+    id: 'lightning', name: 'Éclairs', cat: 'Lumière',
+    params: [P('amount', 'Intensité', 0, 1, 0.8), P('every', 'Toutes les (s)', 0.5, 6, 2.5)],
+    glsl: `vec4 effect(vec2 uv){ vec4 b=src(uv); float n=floor(u_time/p_every); float ph=fract(u_time/p_every)*p_every; float on=step(ph,0.08)+step(0.14,ph)*step(ph,0.2); float x0=0.2+0.6*hash(vec2(n,2.0)); float x=x0; for(int i=0;i<8;i++){ float fi=float(i); if(uv.y*8.0>fi) x+=(hash(vec2(n,fi))-0.5)*0.12; } float bolt=smoothstep(0.012,0.0,abs(uv.x-x))*step(uv.y,0.5+0.4*hash(vec2(n,5.0))); vec3 c=rgbOf(b)*(1.0+on*p_amount*0.9)+vec3(0.8,0.85,1.0)*bolt*on*p_amount*1.5; return withRgb(c,b.a); }`,
+  },
+  {
+    id: 'dreamy', name: 'Rêve (halo doux)', cat: 'Lumière',
+    params: [P('amount', 'Intensité', 0, 1, 0.6), SPEED],
+    glsl: `vec4 effect(vec2 uv){ vec4 b=src(uv); vec3 acc=vec3(0.); for(int i=0;i<16;i++){ float fi=float(i); float r=sqrt((fi+0.5)/16.0)*0.025; float th=fi*2.39996; acc+=rgbOf(src(uv+vec2(cos(th),sin(th))*r)); } acc/=16.0; vec3 c=rgbOf(b); vec3 glow=max(acc-0.55,0.0)*0.9; c=mix(c,acc,0.3*p_amount); c=c+glow*p_amount+vec3(0.05,0.02,0.07)*p_amount*(0.5+0.5*sin(u_time*p_speed)); c=mix(c,vec3(luma(c)),-0.08*p_amount); return withRgb(c,b.a); }`,
+  },
+  {
+    id: 'film-burn', name: 'Brûlure de pellicule', cat: 'Glitch & rétro',
+    params: [P('amount', 'Intensité', 0, 1, 0.7), SPEED],
+    glsl: `vec4 effect(vec2 uv){ vec4 b=src(uv); float t=u_time*p_speed; float n=noise(uv*3.0+vec2(t*0.6,-t*0.4))*0.6+noise(uv*7.0-vec2(t,t*0.3))*0.4; float edge=smoothstep(0.35,1.0,max(uv.x, 1.0-uv.y)*0.6+n*0.6+0.2*sin(t*0.7)); vec3 burn=mix(vec3(1.0,0.45,0.1),vec3(1.0,0.95,0.7),n); vec3 c=1.0-(1.0-rgbOf(b))*(1.0-burn*edge*p_amount); return withRgb(c,b.a); }`,
+  },
+  {
+    id: 'beat-flash', name: 'Flash au rythme', cat: 'Mouvement',
+    params: [P('bpm', 'Battements / min', 60, 180, 120, 1), P('amount', 'Intensité', 0, 1, 0.5)],
+    glsl: `vec4 effect(vec2 uv){ vec4 b=src(uv); float ph=fract(u_time*p_bpm/60.0); float f=exp(-ph*10.0)*p_amount; float z=1.0+f*0.06; vec4 s=src((uv-0.5)/z+0.5); vec3 c=mix(rgbOf(s),vec3(1.0),f*0.7); return withRgb(c,s.a); }`,
+  },
+  {
+    id: 'rgb-beat', name: 'Couleurs décalées au rythme', cat: 'Mouvement',
+    params: [P('bpm', 'Battements / min', 60, 180, 120, 1), P('amount', 'Intensité', 0, 1, 0.6)],
+    glsl: `vec4 effect(vec2 uv){ float ph=fract(u_time*p_bpm/60.0); float k=exp(-ph*7.0)*p_amount*0.025; vec4 r=src(uv+vec2(k,0.0)); vec4 g=src(uv); vec4 bb=src(uv-vec2(k,0.0)); return vec4(r.r,g.g,bb.b,g.a); }`,
+  },
+  {
+    id: 'spotlight', name: 'Projecteur', cat: 'Lumière',
+    params: [P('size', 'Taille', 0.1, 0.8, 0.35), SPEED, P('dark', 'Obscurité', 0, 1, 0.75)],
+    glsl: `vec4 effect(vec2 uv){ vec4 b=src(uv); float ar=u_res.x/u_res.y; vec2 c=vec2(0.5+0.3*sin(u_time*p_speed*0.7),0.5+0.2*sin(u_time*p_speed*1.1)); vec2 d=(uv-c)*vec2(ar,1.0); float m=smoothstep(p_size,p_size*0.6,length(d)); vec3 col=rgbOf(b)*mix(1.0-p_dark,1.15,m); return withRgb(col,b.a); }`,
+  },
+
   // ---------- Mouvement ----------
   {
     id: 'shake', name: 'Tremblement de caméra', cat: 'Mouvement',

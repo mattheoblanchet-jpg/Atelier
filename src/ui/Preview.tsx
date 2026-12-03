@@ -10,6 +10,7 @@ import { setAnimProp, startDrawing } from '../state/actions';
 import { DrawingBar, DrawingOverlay } from './DrawingOverlay';
 import { isPalm } from './pen';
 import { Scopes } from './Scopes';
+import { useVr, vrClipFor, vrDragMove, vrDragStart, vrPinch, vrWheel, Vr360Hud, type VrDrag } from './Vr360';
 import { setLayout, useLayout } from '../state/layout';
 
 export function Preview() {
@@ -63,6 +64,10 @@ export function Preview() {
 
   const trackPick = useEditor((s) => s.trackPick);
   const drawing = useEditor((s) => !!s.drawing);
+  const vrMove = useVr((s) => s.move);
+  const vrHudClip = vrClipFor(selection, project.clips, false);
+  const vrClip = vrClipFor(selection, project.clips, vrMove);
+  const vrDrag = useRef<VrDrag | null>(null);
 
   const onDown = (e: React.PointerEvent) => {
     if (isPalm(e)) return;
@@ -75,6 +80,13 @@ export function Preview() {
       const pt = screenToSource(s.project, c, (e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height);
       const from = Math.max(0, s.time - c.start);
       runJob('Suivi de mouvement', (pr) => trackPoint(c.id, pt, from, trackPick.followerId, pr));
+      return;
+    }
+    if (vrClip) {
+      // Vidéo 360° : glisser = regarder autour, pincer = zoomer.
+      (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+      pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (pointers.current.size === 1) vrDrag.current = vrDragStart(vrClip, e.clientX, e.clientY);
       return;
     }
     if (!movable.length) return;
@@ -98,6 +110,14 @@ export function Preview() {
   const onMove = (e: React.PointerEvent) => {
     if (isPalm(e) && !pointers.current.has(e.pointerId)) return;
     if (pointers.current.has(e.pointerId)) pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    const vd = vrDrag.current;
+    if (vd) {
+      if (pointers.current.size >= 2) {
+        const [a, b] = [...pointers.current.values()];
+        vrPinch(vd, Math.hypot(a.x - b.x, a.y - b.y), Math.atan2(b.y - a.y, b.x - a.x));
+      } else if (!vd.pinch && pointers.current.has(e.pointerId)) vrDragMove(vd, e.clientX, e.clientY, Math.min(box.w, box.h));
+      return;
+    }
     const pz = pinch.current;
     if (pz && pointers.current.size === 2) {
       const [a, b] = [...pointers.current.values()];
@@ -131,11 +151,16 @@ export function Preview() {
   const onUp = (e: React.PointerEvent) => {
     pointers.current.delete(e.pointerId);
     if (pointers.current.size < 2) pinch.current = null;
+    if (!pointers.current.size) vrDrag.current = null;
     drag.current = null;
     endMerge();
   };
 
   const onWheel = (e: React.WheelEvent) => {
+    if (vrClip) {
+      vrWheel(vrClip, e.deltaY);
+      return;
+    }
     if (!movable.length) return;
     const t = useEditor.getState().time;
     const local: Record<string, number> = {};
@@ -155,7 +180,7 @@ export function Preview() {
         <div className="canvas-frame" style={{ width: box.w, height: box.h }}>
           <canvas
             ref={canvas}
-            style={{ width: box.w, height: box.h, cursor: trackPick ? 'crosshair' : movable.length ? 'move' : 'default' }}
+            style={{ width: box.w, height: box.h, cursor: trackPick ? 'crosshair' : vrClip ? 'grab' : movable.length ? 'move' : 'default', touchAction: 'none' }}
             onPointerDown={onDown}
             onPointerMove={onMove}
             onPointerUp={onUp}
@@ -164,6 +189,7 @@ export function Preview() {
             onDoubleClick={() => canvas.current?.requestFullscreen?.()}
           />
           {drawing && <DrawingOverlay width={box.w} height={box.h} />}
+          {vrHudClip && !drawing && <Vr360Hud clip={vrHudClip} />}
           {player.error && <div className="preview-error">{player.error}</div>}
           {scopes && <Scopes source={() => canvas.current} onClose={() => { setScopes(false); if (pinned) setLayout({ scopesPinned: false }); }} />}
           {trackPick && <div className="pick-hint">Clique sur l'objet à suivre · <button className="btn ghost" onClick={() => useEditor.setState({ trackPick: null })}>Annuler</button></div>}

@@ -7,7 +7,7 @@ import {
 import type { Asset, Clip, Project, Track } from '../types';
 import { endMerge, select, update, useEditor } from '../state/store';
 import {
-  addAssetClip, addMarker, addTrack, deleteClips, detachAudio, duplicateClips, freezeFrame, groupClips, moveClips, removeMarker, removeTrack,
+  addAssetClip, fillPlaceholder, addMarker, addTrack, deleteClips, detachAudio, duplicateClips, freezeFrame, groupClips, moveClips, removeMarker, removeTrack,
   slipClip, toggleMagnetic, ungroupClips, unlinkClips, withLinked,
   splitAt, trackAccepts, trimClip, updateTrack,
 } from '../state/actions';
@@ -89,10 +89,12 @@ const ClipView = memo(function ClipView(props: {
   const showWave = prefs.waveforms && !!peaks && (c.type === 'audio' || (c.type === 'video' && asset?.hasAudio && !c.muted));
   const waveH = c.type === 'audio' ? height - 22 : 18;
   const label =
-    c.type === 'text' ? c.text?.content.split('\n')[0] || 'Texte' : c.type === 'drawing' ? `✏️ ${c.name} (${c.drawing?.strokes.length ?? 0} traits)` : c.name;
+    c.placeholder ? `＋ ${c.placeholder.label}` :
+    c.type === 'text' ? c.text?.content.split('\n')[0] || 'Texte' : c.type === 'drawing' ? `✏️ ${c.name} (${c.drawing?.strokes.length ?? 0} traits)` :
+    `${c.vr?.enabled ? '🌐 ' : ''}${c.face?.lens || c.face ? '🙂 ' : ''}${c.name}`;
   return (
     <div
-      className={`clip clip-${c.type} ${selected ? 'selected' : ''} ${ghost ? 'ghost' : ''} ${props.missing ? 'missing' : ''}`}
+      className={`clip clip-${c.type} ${c.placeholder ? 'clip-slot' : ''} ${selected ? 'selected' : ''} ${ghost ? 'ghost' : ''} ${props.missing ? 'missing' : ''}`}
       style={{ left: start * zoom, width, height: height - 6 }}
       onPointerDown={(e) => props.onPointerDown(e, c, 'body')}
       title={`${label} · ${fmtTime(c.duration)}${c.speed !== 1 ? ` · ×${c.speed}` : ''}`}
@@ -564,8 +566,12 @@ export function Timeline() {
     setDropHint(null);
     const raw = timeAt(e.clientX);
     const { t } = snap(raw, snapTargets(new Set()));
+    // Case vide d'un modèle sous le pointeur : le média la remplace (effets et transitions gardés).
+    const slotAt = (time: number) => useEditor.getState().project.clips.find((c) => c.placeholder && c.trackId === track.id && time >= c.start && time < clipEnd(c));
     const assetId = e.dataTransfer.getData('application/x-atelier-asset');
     if (assetId) {
+      const slot = slotAt(raw);
+      if (slot && fillPlaceholder(slot.id, assetId)) return;
       addAssetClip(assetId, { trackId: track.id, start: t, overwrite: true });
       return;
     }
@@ -584,6 +590,14 @@ export function Timeline() {
     const items = await filesFromDrop(e.dataTransfer);
     const added = await importFiles(items);
     let at = t;
+    const first = slotAt(raw);
+    if (first) {
+      // Plusieurs fichiers déposés sur une case : ils remplissent les cases suivantes dans l'ordre.
+      const slots = useEditor.getState().project.clips.filter((c) => c.placeholder && c.trackId === track.id && c.start >= first.start).sort((a, b) => a.start - b.start);
+      const media = added.filter((a) => a.kind === 'video' || a.kind === 'image');
+      media.forEach((a, i) => slots[i] && fillPlaceholder(slots[i].id, a.id));
+      if (media.length) return;
+    }
     for (const a of added) {
       if (a.kind === 'lut') continue;
       addAssetClip(a.id, { trackId: track.id, start: at, overwrite: true });

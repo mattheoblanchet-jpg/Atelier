@@ -324,6 +324,89 @@ export interface EffectPass {
   source: string;
   params: number[];
   time: number;
+  /** Textures supplémentaires (unités 1, 2…), ex. calque de stickers d'un filtre visage. */
+  textures?: { name: string; tex: WebGLTexture }[];
+  /** Tableaux de vec4 (déformations du visage…). */
+  vec4s?: { name: string; data: Float32Array }[];
+  ints?: { name: string; value: number }[];
+}
+
+/** Réglages de la caméra virtuelle d'une vidéo 360°. */
+export interface View360 {
+  yaw: number;
+  pitch: number;
+  roll: number;
+  fov: number;
+  planet: number;
+  dual: boolean;
+  lensFov: number;
+}
+
+const VR_FRAG = `#version 300 es
+precision highp float;
+out vec4 o;
+uniform sampler2D u_tex;
+uniform vec2 u_out;
+uniform mat3 u_rot;
+uniform float u_f;
+uniform float u_d;
+uniform int u_mode;
+uniform float u_lens;
+const float PI = 3.14159265;
+vec4 fish(vec3 w, float side) {
+  // side = 1 : objectif avant (moitié gauche), -1 : objectif arrière (moitié droite, image retournée).
+  float th = acos(clamp(w.z * side, -1.0, 1.0));
+  float r = th / (u_lens * 0.5);
+  float ph = atan(w.y, w.x * side);
+  vec2 c = vec2(side > 0.0 ? 0.25 : 0.75, 0.5);
+  vec2 uv = c + vec2(cos(ph) * 0.25, -sin(ph) * 0.5) * r;
+  return r <= 1.0 ? texture(u_tex, uv) : vec4(0.0);
+}
+void main() {
+  vec2 s = gl_FragCoord.xy / u_out;
+  // Le champ de vision s'applique au petit côté (paysage comme portrait).
+  vec2 p = (s * 2.0 - 1.0) * u_out / min(u_out.x, u_out.y);
+  p.y = -p.y;
+  vec3 D = normalize(vec3(p * u_f, 1.0));
+  float d = u_d;
+  float t = d * D.z + sqrt(max(0.0, d * d * D.z * D.z - d * d + 1.0));
+  vec3 P = normalize(vec3(0.0, 0.0, -d) + t * D);
+  vec3 W = u_rot * P;
+  if (u_mode == 1) {
+    // Fichier brut à deux objectifs : mélange doux dans la zone de recouvrement.
+    // L'objectif de la moitié gauche filme vers l'arrière de la vue par défaut : demi-tour.
+    W = vec3(-W.x, W.y, -W.z);
+    float th = acos(clamp(W.z, -1.0, 1.0));
+    float hl = u_lens * 0.5;
+    float wf = 1.0 - smoothstep(PI - hl, hl, th);
+    vec4 a = fish(W, 1.0);
+    vec4 b = fish(W, -1.0);
+    o = vec4(mix(b.rgb, a.rgb, clamp(wf, 0.0, 1.0)), 1.0);
+    return;
+  }
+  float lon = atan(W.x, W.z);
+  float lat = asin(clamp(W.y, -1.0, 1.0));
+  o = vec4(texture(u_tex, vec2(0.5 + lon / (2.0 * PI), 0.5 - lat / PI)).rgb, 1.0);
+}`;
+
+/** Matrice de rotation de la caméra virtuelle (lacet, tangage, roulis, en degrés). */
+export function viewMatrix(yaw: number, pitch: number, roll: number): Float32Array {
+  const r = Math.PI / 180;
+  const cy = Math.cos(yaw * r), sy = Math.sin(yaw * r);
+  const cp = Math.cos(pitch * r), sp = Math.sin(pitch * r);
+  const cr = Math.cos(roll * r), sr = Math.sin(roll * r);
+  // M = Ry(yaw) · Rx(-pitch) · Rz(roll) : tangage positif = regarder vers le haut.
+  const Ry = [cy, 0, sy, 0, 1, 0, -sy, 0, cy];
+  const Rx = [1, 0, 0, 0, cp, sp, 0, -sp, cp];
+  const Rz = [cr, -sr, 0, sr, cr, 0, 0, 0, 1];
+  const mul = (a: number[], b: number[]) => {
+    const o = new Array(9).fill(0);
+    for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) for (let k = 0; k < 3; k++) o[i * 3 + j] += a[i * 3 + k] * b[k * 3 + j];
+    return o;
+  };
+  const m = mul(mul(Ry, Rx), Rz);
+  // GLSL attend les colonnes : on transpose.
+  return new Float32Array([m[0], m[3], m[6], m[1], m[4], m[7], m[2], m[5], m[8]]);
 }
 
 export interface TransitionPass {
@@ -720,8 +803,54 @@ export class Compositor {
     const p = new Float32Array(8);
     pass.params.slice(0, 8).forEach((v, i) => (p[i] = v));
     gl.uniform1fv(this.loc(entry, 'u_p[0]') ?? this.loc(entry, 'u_p'), p);
+    pass.textures?.forEach((t, i) => {
+      gl.activeTexture(gl.TEXTURE1 + i);
+      gl.bindTexture(gl.TEXTURE_2D, t.tex);
+      gl.uniform1i(this.loc(entry, t.name), 1 + i);
+    });
+    for (const v of pass.vec4s ?? []) {
+      const l = this.loc(entry, v.name + '[0]') ?? this.loc(entry, v.name);
+      if (l && v.data.length) gl.uniform4fv(l, v.data);
+    }
+    for (const v of pass.ints ?? []) gl.uniform1i(this.loc(entry, v.name), v.value);
     gl.drawArrays(gl.TRIANGLES, 0, 6);
+    gl.activeTexture(gl.TEXTURE0);
     return true;
+  }
+
+  private vrTargets = new Map<string, Target>();
+
+  /** Recadre une image 360° (équirectangulaire ou double fisheye) avec une caméra virtuelle. */
+  project360(id: string, src: TexInfo, w: number, h: number, v: View360): TexInfo | null {
+    const entry = this.program('vr360', VR_FRAG);
+    if (!entry) return null;
+    const gl = this.gl;
+    let t = this.vrTargets.get(id);
+    if (!t || t.w !== w || t.h !== h) {
+      if (t) {
+        gl.deleteFramebuffer(t.fbo);
+        gl.deleteTexture(t.tex);
+      }
+      t = this.makeTarget(w, h);
+      this.vrTargets.set(id, t);
+    }
+    this.bind(t, w, h);
+    this.setBlend('none');
+    this.fullQuad(entry, w, h);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, src.tex);
+    gl.uniform1i(this.loc(entry, 'u_tex'), 0);
+    gl.uniform2f(this.loc(entry, 'u_out'), w, h);
+    gl.uniformMatrix3fv(this.loc(entry, 'u_rot'), false, viewMatrix(v.yaw, v.pitch, v.roll));
+    const d = Math.min(1, Math.max(0, v.planet));
+    // Demi-angle couvert au bord haut/bas de l'image (limité par la projection choisie).
+    const th = Math.min((Math.max(10, v.fov) * Math.PI) / 360, Math.acos(-d) * 0.985);
+    gl.uniform1f(this.loc(entry, 'u_f'), Math.sin(th) / (d + Math.cos(th)));
+    gl.uniform1f(this.loc(entry, 'u_d'), d);
+    gl.uniform1i(this.loc(entry, 'u_mode'), v.dual ? 1 : 0);
+    gl.uniform1f(this.loc(entry, 'u_lens'), (Math.max(184, v.lensFov) * Math.PI) / 180);
+    gl.drawArrays(gl.TRIANGLES, 0, 6);
+    return { tex: t.tex, w, h };
   }
 
   private pool: Target[] = [];
@@ -895,7 +1024,7 @@ export class Compositor {
 
   dispose() {
     const gl = this.gl;
-    for (const t of [this.a, this.b, this.small, ...this.pool]) {
+    for (const t of [this.a, this.b, this.small, ...this.pool, ...this.vrTargets.values()]) {
       if (!t) continue;
       gl.deleteFramebuffer(t.fbo);
       gl.deleteTexture(t.tex);

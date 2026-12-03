@@ -121,6 +121,8 @@ export function getBase(c: Clip, path: string): number {
   if (head === 'effects') return Number((c.effects as unknown as Record<string, number>)[a] ?? 0);
   if (head === 'mask') return Number((c.mask as unknown as Record<string, unknown>)[a] ?? 0);
   if (head === 'fx') return Number(c.fx.find((e) => e.id === a)?.params[b] ?? 0);
+  if (head === 'face') return Number((c.face as unknown as Record<string, unknown> | null)?.[a] ?? 0);
+  if (head === 'vr') return Number((c.vr as unknown as Record<string, unknown> | null)?.[a] ?? 0);
   return 0;
 }
 
@@ -137,7 +139,8 @@ export function setBase(c: Clip, path: string, v: number) {
   else if (head === 'fx') {
     const e = c.fx.find((x) => x.id === a);
     if (e) e.params[b] = v;
-  }
+  } else if (head === 'face' && c.face) (c.face as unknown as Record<string, number>)[a] = v;
+  else if (head === 'vr' && c.vr) (c.vr as unknown as Record<string, number>)[a] = v;
 }
 
 function interp(kfs: { t: number; v: number; ease: string }[], lt: number): number {
@@ -166,7 +169,10 @@ export function getAnimated(c: Clip, path: string, lt: number): number {
 export function animateClip(c: Clip, lt: number): Clip {
   const paths = Object.keys(c.keyframes).filter((k) => k.includes('.') && c.keyframes[k]?.length);
   if (!paths.length) return c;
-  const out: Clip = { ...c, color: { ...c.color }, effects: { ...c.effects }, mask: { ...c.mask }, fx: c.fx.map((e) => ({ ...e, params: { ...e.params } })) };
+  const out: Clip = {
+    ...c, color: { ...c.color }, effects: { ...c.effects }, mask: { ...c.mask }, fx: c.fx.map((e) => ({ ...e, params: { ...e.params } })),
+    face: c.face ? { ...c.face } : c.face, vr: c.vr ? { ...c.vr } : c.vr,
+  };
   for (const p of paths) setBase(out, p, interp(c.keyframes[p]!, lt));
   return out;
 }

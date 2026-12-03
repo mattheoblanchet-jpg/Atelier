@@ -5,24 +5,28 @@ import { ArrowDown, ArrowUp, Bold, Eye, EyeOff, FlipHorizontal, FlipVertical, It
 import { curveLut } from '../engine/compositor';
 import { autoReframe, removeStabilization, stabilizeClip } from '../ai/motion';
 import { endMerge, runJob } from '../state/store';
-import type { AnimProp, AnimType, Clip, ColorParams, Mask, MaskType, Project, TextStyle, Wheel } from '../types';
+import type { AnimType, Clip, ColorParams, Mask, MaskType, Project, TextStyle, Wheel } from '../types';
 import { update, useEditor } from '../state/store';
 import {
   addEffect, applyFilter, duckMusic, matchColor, normalizeClips, setReverse, setSpeedCurve, SPEED_CURVES, clearKeyframes, detachAudio, findSilences, freezeFrame, markBeats, moveEffect, removeEffect, removeSilences,
-  setAnimProp, setDuration, setSpeed, setTransition, toggleKeyframe, updateClips, startDrawing, clearDrawing,
+  setDuration, setSpeed, setTransition, updateClips, startDrawing, clearDrawing, setVr,
 } from '../state/actions';
 import { BRUSHES } from '../engine/drawing';
 import { BRUSH_ICONS } from './DrawingOverlay';
 import { EFFECTS, EFFECTS_BY_ID, EFFECT_CATEGORIES } from '../engine/effects';
 import { getTransitionSync, loadTransitions, prettyName } from '../engine/gltransitions';
 import { FontPicker } from './FontPicker';
-import { clipEnd, fmtTime, getProp, keyframeAt } from '../engine/timeline';
+import { fmtTime } from '../engine/timeline';
 import { ColorInput, Row, Section, Segmented, Select, Slider, Toggle } from './controls';
+import { AnimSlider } from './AnimSlider';
+import { FacePanel } from './FaceTab';
+import { Vr360Panel } from './Vr360';
+import { SlotPanel } from './TemplatesTab';
 import { ANIM_GROUPS, FILTERS, LOOPS, TRANSITIONS } from './presets';
 import { RATIOS } from '../state/defaults';
 import { importFiles, pickFiles } from '../persist/session';
 
-type Tab = 'video' | 'text' | 'drawing' | 'color' | 'effects' | 'anim' | 'audio';
+type Tab = 'video' | 'text' | 'drawing' | 'vr' | 'face' | 'color' | 'effects' | 'anim' | 'audio' | 'slot';
 
 const pct = (v: number) => `${Math.round(v * 100)} %`;
 
@@ -41,7 +45,10 @@ function ClipInspector({ clips, project }: { clips: Clip[]; project: Project }) 
   const tabs: { id: Tab; label: string }[] = [];
   if (c.type === 'text') tabs.push({ id: 'text', label: 'Texte' });
   if (c.type === 'drawing') tabs.push({ id: 'drawing', label: 'Dessin' });
+  if (c.placeholder) tabs.push({ id: 'slot', label: 'À remplir' });
+  if (c.vr?.enabled) tabs.push({ id: 'vr', label: '360°' });
   if (c.type !== 'audio' && c.type !== 'adjust') tabs.push({ id: 'video', label: c.type === 'text' || c.type === 'drawing' ? 'Position' : 'Image' });
+  if ((c.type === 'video' || c.type === 'image') && !c.placeholder && !c.vr?.enabled) tabs.push({ id: 'face', label: 'Visage' });
   if (c.type !== 'audio') tabs.push({ id: 'color', label: 'Couleur' }, { id: 'effects', label: 'Effets' });
   if (c.type !== 'audio') tabs.push({ id: 'anim', label: 'Animation' });
   else tabs.push({ id: 'anim', label: 'Transition' });
@@ -70,6 +77,9 @@ function ClipInspector({ clips, project }: { clips: Clip[]; project: Project }) 
       <div className="insp-body">
         {active === 'text' && c.text && <TextPanel clip={c} ids={ids} />}
         {active === 'drawing' && <DrawingPanel clip={c} ids={ids} />}
+        {active === 'slot' && <SlotPanel clip={c} />}
+        {active === 'vr' && <Vr360Panel clip={c} ids={ids} />}
+        {active === 'face' && <FacePanel clip={c} ids={ids} />}
         {active === 'video' && <TransformPanel clip={c} ids={ids} project={project} />}
         {active === 'color' && <ColorPanel clip={c} ids={ids} project={project} />}
         {active === 'effects' && <EffectsPanel clip={c} ids={ids} />}
@@ -77,58 +87,6 @@ function ClipInspector({ clips, project }: { clips: Clip[]; project: Project }) 
         {active === 'audio' && <AudioPanel clip={c} ids={ids} />}
       </div>
     </div>
-  );
-}
-
-// ---------- Propriété animable (images clés) ----------
-
-function AnimSlider(props: {
-  clip: Clip;
-  ids: string[];
-  prop: AnimProp | string;
-  label: string;
-  min: number;
-  max: number;
-  step?: number;
-  def: number;
-  format?: (v: number) => string;
-}) {
-  const time = useEditor((s) => s.time);
-  const { clip: c, prop } = props;
-  const lt = Math.min(Math.max(time - c.start, 0), c.duration);
-  const inside = time >= c.start && time <= clipEnd(c);
-  const has = !!c.keyframes[prop]?.length;
-  const at = keyframeAt(c, prop, lt, 0.5 / 30) >= 0;
-  const value = getProp(c, prop, lt);
-  return (
-    <Slider
-      label={props.label}
-      value={value}
-      min={props.min}
-      max={props.max}
-      step={props.step}
-      format={props.format}
-      defaultValue={props.def}
-      onChange={(v, key) => {
-        const s = useEditor.getState();
-        const local: Record<string, number> = {};
-        for (const id of props.ids) {
-          const x = s.project.clips.find((k) => k.id === id);
-          if (x) local[id] = Math.min(Math.max(s.time - x.start, 0), x.duration);
-        }
-        setAnimProp(props.ids, prop, v, local, key);
-      }}
-      keyframe={{
-        active: at,
-        has,
-        onToggle: () => {
-          if (!inside) {
-            useEditor.setState({ time: Math.min(Math.max(time, c.start), clipEnd(c) - 1e-3) });
-          }
-          toggleKeyframe(c.id, prop, lt);
-        },
-      }}
-    />
   );
 }
 
@@ -178,6 +136,12 @@ function TransformPanel({ clip: c, ids, project }: { clip: Clip; ids: string[]; 
         </Section>
       )}
       {(c.type === 'video' || c.type === 'image') && <AiVisionSection clip={c} ids={ids} project={project} />}
+      {(c.type === 'video' || c.type === 'image') && !c.vr?.enabled && !c.placeholder && (
+        <Section title="Vidéo 360°" defaultOpen={false}>
+          <p className="hint">Vidéo ou photo d'une caméra 360° (Insta360, GoPro Max…) : active le recadrage pour choisir où regarder, faire des petites planètes et animer la caméra.</p>
+          <button className="btn" onClick={() => setVr(ids, { enabled: true })}>🌐 C'est une vidéo 360°</button>
+        </Section>
+      )}
       {c.type !== 'text' && <MaskSection clip={c} ids={ids} />}
       <Section title="Fusion">
         <Row label="Mode">

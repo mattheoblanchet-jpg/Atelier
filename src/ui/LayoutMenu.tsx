@@ -12,6 +12,7 @@ const TABS: { id: LeftTab; label: string }[] = [
   { id: 'sfx', label: 'Bruitages' },
   { id: 'text', label: 'Texte' },
   { id: 'stickers', label: 'Stickers' },
+  { id: 'face', label: 'Visage' },
   { id: 'effects', label: 'Effets' },
   { id: 'filters', label: 'Filtres' },
   { id: 'transitions', label: 'Transitions' },

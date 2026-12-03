@@ -4,7 +4,7 @@ Un logiciel de montage vidéo personnel qui tourne dans le navigateur (Chrome, E
 sur Mac comme sur PC. **Tes vidéos ne quittent jamais ton ordinateur** : tout se passe en local,
 rien n'est envoyé sur internet.
 
-## Ce qu'il sait faire (version 0.5)
+## Ce qu'il sait faire (version 0.6)
 
 **Montage**
 - Timeline multipiste : glisser-déposer, rogner, couper (`S`), aimantation, repères (chapitres YouTube)
@@ -12,7 +12,34 @@ rien n'est envoyé sur internet.
 - **Glisser le contenu** d'un clip sans le déplacer (`Alt` + glisser), **sélection au cadre**
 - Vitesse ×0,1 à ×16, **rampes de vitesse** (Héros, Montage, Bullet time…) avec éditeur de courbe, **lecture à l'envers**
 - Arrêt sur image (`F`), suppression automatique des silences, repérage des temps forts
-- **Modèles** en un clic : intro YouTube, outro « abonne-toi », montage voyage, vlog face caméra, format TikTok, look cinéma, souvenir VHS
+- **Styles rapides** en un clic sur ton montage : intro YouTube, outro « abonne-toi », montage voyage, vlog face caméra, format TikTok, look cinéma, souvenir VHS
+
+**Modèles à remplir (façon CapCut)**
+- **16 modèles** prêts à l'emploi : mini-vlog, une journée dans ma vie, GRWM, avant / après, top 5, POV, coupes au rythme,
+  photo dump, recette, storytime, sport (TikTok / Reels / Shorts) ; film de voyage, vlog cinéma, intro de chaîne,
+  vlog de la semaine, unboxing (YouTube)
+- Rythme calé sur la musique, transitions, effets, textes, bruitages et musique déjà placés : il reste des **cases violettes**
+  à remplir. Glisse une vidéo sur une case, ou **« Remplir avec ma médiathèque »** remplit tout d'un coup
+- **Mes modèles** : n'importe quel montage devient un modèle réutilisable (tes vidéos deviennent des cases à remplir)
+
+**Filtres visage (façon Snapchat)**
+- Suivi des visages (jusqu'à 3) image par image, sur ton ordinateur
+- **54 effets** : animaux (chien, chat, lapin, panda…), accessoires (lunettes, « thug life », couronne, fleurs, auréole…),
+  **effets animés qui réagissent** (arc-en-ciel quand tu ouvres la bouche, cœurs quand tu fais un bisou, ampoule quand tu
+  lèves les sourcils…), déformations (gros yeux, grosse tête, alien, bébé, bonnes joues…), maquillages fun (zombie, tigre, paillettes…)
+- **Retouche** : peau lisse, teint lumineux, yeux, visage affiné, menton, nez, bouche, sourire, et **maquillage**
+  (rouge à lèvres, blush, fard à paupières, couleurs au choix) ; 7 préréglages (Naturel, Glamour, Poupée…)
+- Tout s'anime avec des images clés (ex. les yeux qui grossissent d'un coup)
+
+**Vidéos 360° (Insta360 et autres)**
+- Les vidéos 360° sont reconnues à l'import (format 2:1, fichiers `.insv` / `.insp` acceptés)
+  — conseil : pour un résultat parfait, exporte d'abord la vidéo en « 360° » depuis l'appli Insta360 ; un fichier brut à deux
+  objectifs est lu en mode approximatif (sans assemblage ni stabilisation de la caméra)
+- **Fais glisser l'aperçu pour regarder autour**, comme dans l'appli Insta360 ; pince ou molette pour zoomer, deux doigts pour l'horizon
+- **Petite planète**, terrier de lapin, boule de cristal, grand angle, perche invisible
+- **Images clés de cadrage** (la caméra va en douceur d'une vue à l'autre) et **cadrage en direct** pendant la lecture
+- **Gyroscope** : sur iPad, cadre en bougeant la tablette
+- Export au format du projet (16:9, 9:16…), comme un « recadrage » Insta360
 
 **Image et couleur**
 - Images clés sur **tous** les réglages (position, couleur, masque, paramètres d'effets…)
@@ -51,7 +78,7 @@ rien n'est envoyé sur internet.
 - **Tracé animé** : le dessin s'écrit tout seul pendant la vidéo ; il se déplace, s'agrandit et s'anime comme un texte
 - Sur la timeline, le Pencil agit comme une souris précise (pas de défilement involontaire), et survoler la règle fait défiler l'aperçu
 
-**Bibliothèques** : 445 transitions, 78 effets, 1 900+ polices, 40 styles de texte, animations lettre par lettre, ~200 stickers
+**Bibliothèques** : 445 transitions, 91 effets (dont feux d'artifice, pétales, lumières disco, éclairs, flash au rythme, pluie de code…), 1 900+ polices, 40 styles de texte, animations lettre par lettre, ~200 stickers
 
 **Export et partage**
 - Jusqu'en **8K**, 24 à 120 images/s, H.264 / H.265 / AV1 / VP9, débit réglable, **préréglages** (YouTube, TikTok, Instagram, WhatsApp…)
@@ -157,7 +184,10 @@ Astuce : ajoute `?debug` à l'adresse pour avoir les outils de diagnostic dans l
 | `src/engine/compositor.ts` | Rendu WebGL2 : superposition, étalonnage, effets, fond vert, LUT |
 | `src/engine/player.ts` | Aperçu en temps réel |
 | `src/export/exporter.ts` | Export image par image + mixage audio, encodage WebCodecs via [Mediabunny](https://mediabunny.dev) |
-| `src/engine/effects.ts` | Les 78 effets vidéo (shaders GLSL) |
+| `src/engine/effects.ts` | Les 91 effets vidéo (shaders GLSL) |
+| `src/ai/face.ts`, `src/engine/face.ts` | Suivi des visages (MediaPipe) et filtres visage : déformations, retouche, maquillage, effets dessinés |
+| `src/engine/vr360.ts` | Vidéos 360° : préréglages de vue (la projection elle-même est dans `compositor.ts`) |
+| `src/state/fillTemplates.ts` | Modèles à remplir et « Mes modèles » |
 | `src/engine/gltransitions.ts` | Catalogue des transitions GL (`public/data/transitions.json`) |
 | `src/ai/` | Assistant IA : appel à Claude, outils qui agissent sur le montage, mémoire |
 | `src/media/` | Import, vignettes, formes d'onde, polices |
@@ -179,7 +209,7 @@ L'aperçu et l'export utilisent exactement le même moteur : ce que tu vois est 
 
 - Transitions : collection [gl-transitions](https://github.com/gl-transitions/gl-transitions), licence MIT
   (voir `public/data/gl-transitions-LICENSE.txt` ; auteur et licence de chaque transition dans `public/data/transitions.json`).
-- IA d'image : [MediaPipe](https://github.com/google-ai-edge/mediapipe) (Apache 2.0), modèles « selfie segmenter » et « BlazeFace » dans `public/models`.
+- IA d'image : [MediaPipe](https://github.com/google-ai-edge/mediapipe) (Apache 2.0), modèles « selfie segmenter », « BlazeFace » et « Face Landmarker » dans `public/models`.
 - Reconnaissance vocale : [transformers.js](https://github.com/huggingface/transformers.js) (Apache 2.0) et modèles Whisper (MIT), téléchargés au premier usage.
 - Liste des polices : métadonnées Google Fonts (paquet `google-font-metadata`, MIT). Les polices elles-mêmes sont
   chargées depuis Google Fonts, sous leurs licences libres (OFL / Apache).
