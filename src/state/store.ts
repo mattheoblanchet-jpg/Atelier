@@ -139,7 +139,7 @@ export function toast(text: string, kind: 'info' | 'error' = 'info') {
   useEditor.setState({ toast: { id, text, kind } });
   setTimeout(() => {
     if (useEditor.getState().toast?.id === id) useEditor.setState({ toast: null });
-  }, kind === 'error' ? 6000 : 3000);
+  }, Math.max(kind === 'error' ? 6000 : 3000, text.length * 60)); // les longs messages restent plus longtemps
 }
 
 export const select = (ids: string[]) => useEditor.setState({ selection: ids });

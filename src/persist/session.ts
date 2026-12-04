@@ -170,7 +170,15 @@ export async function importFiles(items: Incoming[]) {
         `Ton navigateur ne sait pas lire : ${unsupported.map((a) => a.name).join(', ')}. Mets à jour ton appareil ou essaie un autre format (MP4).`,
         'error',
       );
-    } else toast(`${assets.length} média(s) importé(s)`);
+    } else {
+      // Vidéos plus grandes que la HD (4K d'iPhone…) : lourdes à lire en direct sur une tablette.
+      const heavy = navigator.maxTouchPoints > 1 && assets.some((a) => a.kind === 'video' && a.width * a.height > 2.2e6);
+      toast(
+        heavy
+          ? `${assets.length} média(s) importé(s). Vidéo 4K : pour une lecture fluide sur la tablette, touche « Créer » à côté de « Aperçu fluide » dans les médias.`
+          : `${assets.length} média(s) importé(s)`,
+      );
+    }
   }
   return assets;
 }
