@@ -59,12 +59,14 @@ const get = <T>(store: string, key: string) => tx<T | undefined>(store, 'readonl
 const put = (store: string, key: string, value: unknown) => tx(store, 'readwrite', (s) => s.put(value, key));
 const del = (store: string, key: string) => tx(store, 'readwrite', (s) => s.delete(key));
 
-export async function saveFile(id: string, file: File, handle?: FileSystemFileHandle) {
+export async function saveFile(id: string, file: File, handle?: FileSystemFileHandle): Promise<boolean> {
   try {
     // Avec un « handle » (Chrome/Edge), on ne copie pas le fichier : on garde juste un lien vers lui.
     await put('files', id, handle ? { handle, name: file.name } : { file, name: file.name });
+    return true;
   } catch (e) {
     console.warn('Sauvegarde du média impossible', e);
+    return false;
   }
 }
 

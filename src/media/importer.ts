@@ -1,6 +1,6 @@
 // Import des fichiers : détection du type, durée, dimensions, vignette et forme d'onde.
 
-import { ALL_FORMATS, AudioBufferSink, BlobSource, Input } from 'mediabunny';
+import { ALL_FORMATS, AudioBufferSink, BlobSource, CanvasSink, Input } from 'mediabunny';
 import type { Asset, AssetKind } from '../types';
 import { uid } from '../state/defaults';
 import { PEAKS_PER_SEC, registerFile, setPeaks, setStatus, setThumb, useMedia } from './registry';
@@ -24,18 +24,38 @@ export function detectKind(f: File): AssetKind | null {
   return null;
 }
 
-function loadMediaElement(url: string, kind: 'video' | 'audio'): Promise<HTMLVideoElement | HTMLAudioElement> {
+/** Lit durée et dimensions par le lecteur du navigateur. Ne bloque jamais plus de quelques secondes
+ * (sur iPad, Safari peut ne rien charger tant qu'on n'a pas touché l'écran). */
+function loadMediaElement(url: string, kind: 'video' | 'audio', timeoutMs = 8000): Promise<HTMLVideoElement | HTMLAudioElement> {
   return new Promise((resolve, reject) => {
     const el = kind === 'video' ? document.createElement('video') : new Audio();
     el.preload = 'metadata';
     el.muted = true;
-    const done = () => {
-      el.removeEventListener('loadedmetadata', done);
+    if (el instanceof HTMLVideoElement) {
+      el.playsInline = true;
+      el.setAttribute('playsinline', '');
+    }
+    let settled = false;
+    const timer = setTimeout(() => fail('délai dépassé'), timeoutMs);
+    function ok() {
+      if (settled || el.readyState < 1) return;
+      settled = true;
+      clearTimeout(timer);
       resolve(el);
-    };
-    el.addEventListener('loadedmetadata', done);
-    el.addEventListener('error', () => reject(new Error('lecture impossible')), { once: true });
+    }
+    function fail(why: string) {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      el.removeAttribute('src');
+      reject(new Error(why));
+    }
+    el.addEventListener('loadedmetadata', ok);
+    el.addEventListener('loadeddata', ok);
+    el.addEventListener('durationchange', ok);
+    el.addEventListener('error', () => fail('lecture impossible'), { once: true });
     el.src = url;
+    el.load();
   });
 }
 
@@ -65,18 +85,47 @@ function thumbFrom(src: CanvasImageSource, w: number, h: number): string {
   return c.toDataURL('image/jpeg', 0.72);
 }
 
-async function probeWithMediabunny(file: File) {
+/** Ouvre une photo ; si le décodeur rapide échoue (certains formats sur iPad), passe par une balise image. */
+async function decodeImage(file: File, url: string): Promise<{ source: CanvasImageSource; width: number; height: number; close(): void }> {
+  try {
+    const bm = await createImageBitmap(file);
+    return { source: bm, width: bm.width, height: bm.height, close: () => bm.close() };
+  } catch {
+    const img = new Image();
+    img.src = url;
+    await img.decode().catch(() => {
+      throw new Error('photo illisible (format non pris en charge)');
+    });
+    return { source: img, width: img.naturalWidth, height: img.naturalHeight, close: () => undefined };
+  }
+}
+
+async function probeWithMediabunny(file: File, thumbAt?: number) {
   const input = new Input({ source: new BlobSource(file), formats: ALL_FORMATS });
   try {
     const video = await input.getPrimaryVideoTrack();
     const audio = await input.getPrimaryAudioTrack();
     const duration = await input.computeDuration();
+    const canDecode = video ? await video.canDecode().catch(() => false) : false;
+    let thumb: string | undefined;
+    // Vignette décodée directement (quand le lecteur du navigateur n'a pas pu la fournir).
+    if (video && canDecode && thumbAt !== undefined) {
+      try {
+        const sink = new CanvasSink(video, { width: 240, poolSize: 1 });
+        const wc = await sink.getCanvas(Math.min(thumbAt, Math.max(0, duration - 0.05)));
+        if (wc) thumb = thumbFrom(wc.canvas as CanvasImageSource, wc.canvas.width, wc.canvas.height);
+      } catch {
+        /* pas de vignette */
+      }
+    }
     return {
       duration,
       width: video ? await video.getDisplayWidth() : 0,
       height: video ? await video.getDisplayHeight() : 0,
       hasAudio: !!audio,
       hasVideo: !!video,
+      canDecode,
+      thumb,
     };
   } finally {
     input.dispose();
@@ -111,8 +160,9 @@ export async function computePeaks(id: string, file: File) {
       input.dispose();
     }
   } catch {
-    // Repli : décodage par le navigateur (limité aux fichiers de taille raisonnable).
-    if (file.size > 400 * 1024 * 1024) return;
+    // Repli : décodage par le navigateur, seulement pour les petits fichiers
+    // (sur iPad, décoder d'un bloc une grosse vidéo peut saturer la mémoire et recharger la page).
+    if (file.size > 80 * 1024 * 1024) return;
     try {
       const ctx = new OfflineAudioContext(1, 1, 44100);
       const buf = await ctx.decodeAudioData(await file.arrayBuffer());
@@ -132,9 +182,9 @@ export interface Incoming {
   handle?: FileSystemFileHandle;
 }
 
-export async function importOne({ file: original, handle }: Incoming): Promise<Asset | null> {
+export async function importOne({ file: original, handle }: Incoming): Promise<{ asset: Asset } | { error: string }> {
   const kind = detectKind(original);
-  if (!kind) return null;
+  if (!kind) return { error: 'format non reconnu' };
   // Les fichiers Insta360 sont des MP4 / JPEG avec une autre extension : on aide le navigateur à les lire.
   const raw360 = RAW_360.test(original.name);
   const file = raw360 && !original.type ? new File([original], original.name, { type: kind === 'video' ? 'video/mp4' : 'image/jpeg' }) : original;
@@ -164,9 +214,13 @@ export async function importOne({ file: original, handle }: Incoming): Promise<A
       } catch {
         el = null;
       }
+      let decodable = false;
+      let mbThumb: string | undefined;
       try {
-        const info = await probeWithMediabunny(file);
+        const info = await probeWithMediabunny(file, el && el.videoWidth ? undefined : 1);
         asset.hasAudio = info.hasAudio;
+        decodable = info.canDecode;
+        mbThumb = info.thumb;
         if (!asset.duration || !isFinite(asset.duration)) asset.duration = info.duration;
         if (!asset.width) {
           asset.width = info.width;
@@ -175,13 +229,17 @@ export async function importOne({ file: original, handle }: Incoming): Promise<A
       } catch {
         asset.hasAudio = true;
       }
-      if (el && asset.width) {
+      let thumb = mbThumb;
+      if (!thumb && el && el.videoWidth) {
         await seek(el, Math.min(1, asset.duration * 0.1));
-        const thumb = thumbFrom(el, asset.width, asset.height);
+        thumb = thumbFrom(el, asset.width, asset.height);
+      }
+      if (thumb) {
         setThumb(id, thumb);
         saveMeta(id, { thumb });
       }
-      if (!el) setStatus(id, 'unsupported');
+      // Illisible seulement si ni le lecteur du navigateur ni le décodeur ne savent l'ouvrir.
+      if (!el && !decodable) setStatus(id, 'unsupported');
       if (asset.hasAudio) computePeaks(id, file);
     } else if (kind === 'audio') {
       try {
@@ -195,16 +253,16 @@ export async function importOne({ file: original, handle }: Incoming): Promise<A
     } else if (kind === 'font') {
       await registerFontFile(asset.name, file);
     } else if (kind === 'image') {
-      const bm = await createImageBitmap(file);
-      asset.width = bm.width;
-      asset.height = bm.height;
-      const thumb = thumbFrom(bm, bm.width, bm.height);
-      bm.close();
+      const img = await decodeImage(file, url);
+      asset.width = img.width;
+      asset.height = img.height;
+      const thumb = thumbFrom(img.source, img.width, img.height);
+      img.close();
       setThumb(id, thumb);
       saveMeta(id, { thumb });
     }
     if (kind === 'video' || kind === 'audio') {
-      if (!asset.duration || !isFinite(asset.duration)) throw new Error('durée inconnue');
+      if (!asset.duration || !isFinite(asset.duration)) throw new Error('impossible de lire sa durée (fichier abîmé ou format non pris en charge)');
     }
     if ((kind === 'video' || kind === 'image') && asset.width) {
       if (looks360(asset.width, asset.height) || (raw360 && Math.abs(asset.width / asset.height - 2) < 0.05)) {
@@ -220,12 +278,21 @@ export async function importOne({ file: original, handle }: Incoming): Promise<A
   } catch (e) {
     console.warn('Import impossible', file.name, e);
     URL.revokeObjectURL(url);
-    return null;
+    return { error: (e as Error)?.message || 'lecture impossible' };
   }
   URL.revokeObjectURL(url);
   setStatus(id, useMediaStatus(id) === 'unsupported' ? 'unsupported' : 'ok');
-  await saveFile(id, file, handle);
-  return asset;
+  // Copie dans la mémoire d'Atelier en arrière-plan : le média est utilisable tout de suite,
+  // même si la copie d'une grosse vidéo prend un moment.
+  void saveFile(id, file, handle).then((saved) => {
+    if (!saved) {
+      toast(
+        `« ${asset.name} » est utilisable, mais n'a pas pu être gardé en mémoire (espace plein ?). Après avoir fermé Atelier, il faudra le réimporter.`,
+        'error',
+      );
+    }
+  });
+  return { asset };
 }
 
 const useMediaStatus = (id: string) => useMedia.getState().status[id];

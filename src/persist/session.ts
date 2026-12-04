@@ -150,21 +150,24 @@ export async function removeProject(id: string) {
 
 export async function importFiles(items: Incoming[]) {
   if (!items.length) return [];
-  toast(`Import de ${items.length} fichier(s)…`);
+  toast(items.length > 1 ? `Import de ${items.length} fichiers…` : `Import de « ${items[0].file.name} »…`);
   const assets: Asset[] = [];
-  for (const it of items) {
-    const a = await importOne(it);
-    if (a) assets.push(a);
-    else toast(`Format non reconnu : ${it.file.name}`, 'error');
+  for (const [i, it] of items.entries()) {
+    if (items.length > 1 && i > 0) toast(`Import ${i + 1} / ${items.length}…`);
+    const r = await importOne(it);
+    if ('asset' in r) {
+      assets.push(r.asset);
+      // Chaque média apparaît dès qu'il est prêt (pas besoin d'attendre les suivants).
+      update((p) => {
+        p.assets.push(r.asset);
+      });
+    } else toast(`Impossible d'importer « ${it.file.name} » : ${r.error}`, 'error');
   }
   if (assets.length) {
-    update((p) => {
-      p.assets.push(...assets);
-    });
     const unsupported = assets.filter((a) => useMedia.getState().status[a.id] === 'unsupported');
     if (unsupported.length) {
       toast(
-        `Ton navigateur ne sait pas lire : ${unsupported.map((a) => a.name).join(', ')}. Essaie Chrome ou Safari à jour.`,
+        `Ton navigateur ne sait pas lire : ${unsupported.map((a) => a.name).join(', ')}. Mets à jour ton appareil ou essaie un autre format (MP4).`,
         'error',
       );
     } else toast(`${assets.length} média(s) importé(s)`);
@@ -217,7 +220,19 @@ export async function pickFiles(accept?: 'media' | 'audio' | 'lut' | 'font'): Pr
     input.type = 'file';
     input.multiple = true;
     input.accept = accept === 'lut' ? '.cube' : accept === 'font' ? '.ttf,.otf,.woff,.woff2' : accept === 'audio' ? 'audio/*' : 'video/*,image/*,audio/*,.insv,.insp';
-    input.onchange = () => resolve(Array.from(input.files ?? []).map((file) => ({ file })));
+    // Safari (iPad, iPhone) : le champ doit rester dans la page tant que la fenêtre de choix est ouverte,
+    // sinon il peut être effacé de la mémoire et les fichiers choisis n'arrivent jamais.
+    input.style.cssText = 'position:fixed;left:-10000px;top:0;width:1px;height:1px;opacity:0;pointer-events:none';
+    document.body.appendChild(input);
+    let done = false;
+    const finish = (files: File[]) => {
+      if (done) return;
+      done = true;
+      input.remove();
+      resolve(files.map((file) => ({ file })));
+    };
+    input.addEventListener('change', () => finish(Array.from(input.files ?? [])));
+    input.addEventListener('cancel', () => finish([]));
     input.click();
   });
 }
